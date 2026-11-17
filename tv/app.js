@@ -1365,6 +1365,7 @@
         }
         if (d.trailerYouTubeId) b.push({ id: 'trailer', label: '▷  ' + t('title.trailer') });
         if (kidsMode) return b;
+        if (d.jellyfinOnly) { b.push({ id: 'none', label: '✓  ' + t('status.library') }); return b; }   // not in Sonarr/Radarr: nothing to manage
         if (d.status === 'missing') b.push({ id: 'add', label: '+  ' + t('title.add'), primary: !b.length || b[0].id === 'trailer' });
         else b.push({ id: 'none', label: '✓  ' + t('status.' + d.status) + (d.type === 'show' && d.total ? ' · ' + d.have + '/' + d.total : '') });
         if (d.status !== 'missing' && d.type === 'movie') b.push({ id: 'releases', label: t('title.versions') });
@@ -1571,7 +1572,7 @@
       ep: function () { return this.data && this.data.episodes[this.i]; },
       sync: { key: 'sync.season', p: null, running: false, err: false, idle: true },
       head: function () {
-        if (kidsMode) return [];
+        if (kidsMode || (this.data && this.data.jellyfinOnly)) return [];
         var s = this.sync;
         return [{ id: 'seasonSync', label: (s.running || s.idle ? '⟳  ' : s.err ? '✗  ' : '✓  ') + t(s.key, s.p || {}) },
                 { id: 'seasonAuto', label: t('season.searchAll') }, { id: 'seasonPick', label: t('season.pickPack') }];
@@ -1580,7 +1581,7 @@
         if (!e) return [];
         var a = [];
         if (e.status === 'downloaded') a.push({ id: 'play', label: '▶  ' + t('title.watch'), primary: true });
-        if (kidsMode) return a;
+        if (kidsMode || this.data.jellyfinOnly) return a;
         if (e.status === 'blocked') a.push({ id: 'fixImport', label: t('season.fixImport'), primary: true });
         if (e.status === 'missing') a.push({ id: 'auto', label: t('season.searchAuto'), primary: true });
         if (e.status !== 'unaired') a.push({ id: 'pick', label: e.status === 'downloaded' ? t('season.change') : t('season.pick') });

@@ -320,9 +320,9 @@ function warm(force) {
       if (force) await cached(`tmdb:${lang()}:${c.type === 'show' ? 'tv' : 'movie'}:${c.tmdb}`, DAY, () => fetchDetails(c.type, c.tmdb), { force: true });
       if (c.imdb) await omdbRatings(c.imdb);
     });
-    const kids = await kidsCatalog().catch(() => null);
+    const kids = { items: [...kidsCatalogs.values()].flatMap((c) => c.items) };
     const recents = await Promise.all(['show', 'movie'].map((t) => cached(`recent:${lang()}:${t}`, 5 * 60e3, () => recentlyAdded(t)).catch(() => null)));
-    const imgs = await warmImages(snaps.concat(recents.filter(Boolean), kids ? [kids.items.map((x) => x.card)] : [])).catch((e) => ({ error: e.message }));
+    const imgs = await warmImages(snaps.concat(recents.filter(Boolean), [kids.items.map((x) => x.card)])).catch((e) => ({ error: e.message }));
     lastWarm = { at: new Date().toISOString(), titles: titles.size, images: imgs, seconds: Math.round((Date.now() - t0) / 1000), forced: !!force };
     log('pre-fetch done', lastWarm);
   })().catch((e) => log('pre-fetch failed', e.message)).finally(() => { warming = null; });
@@ -695,6 +695,21 @@ async function season(tmdbId, n) {
   return { seriesId: sid, season: Number(n), episodes };
 }
 
+// A season of a show that is only in Jellyfin: its episodes there (all playable), with TMDB titles and stills.
+async function jellyfinSeason(req, tmdbId, n) {
+  const owned = await jellyfinOwned(req), j = owned.get(kidsKey('show', tmdbId));
+  if (!j) throw new HttpError(409, 'Series is not in the library', 'not_in_library');
+  const u = await whoAmI(req);
+  const [r, tm] = await Promise.all([jfGet(req, `/Shows/${j.id}/Episodes?userId=${u.id}&season=${n}&Fields=Overview`), tmdbSeason(tmdbId, n).catch(() => new Map())]);
+  const episodes = (r.Items || []).filter((e) => e.ParentIndexNumber === n && e.IndexNumber != null).sort((a, b) => a.IndexNumber - b.IndexNumber).map((e) => {
+    const t = tm.get(e.IndexNumber) || {};
+    return { id: null, number: e.IndexNumber, title: t.name || e.Name, overview: t.overview || e.Overview || '', airDate: e.PremiereDate || null,
+      runtime: t.runtime || (e.RunTimeTicks ? Math.round(e.RunTimeTicks / 6e8) : null), monitored: false,
+      still: t.still_path ? IMG + 'w780' + t.still_path : null, status: 'downloaded', file: null, subtitles: null, missingSubtitles: null };
+  });
+  return { seriesId: null, season: n, episodes, jellyfinOnly: true };
+}
+
 async function episodeSearch({ episodeId }) {
   const c = await arr('sonarr', '/api/v3/command', { method: 'POST', body: JSON.stringify({ name: 'EpisodeSearch', episodeIds: [Number(episodeId)] }) });
   return { ok: true, commandId: c.id };
@@ -1003,6 +1018,33 @@ function parentalUnlock(b) {
   return { ok: true };
 }
 
+// ── what is in Jellyfin (titles added straight to its folders are not in Sonarr/Radarr) ─────────
+// Read with the caller's own Jellyfin token; per user, 10 minutes. Map 'movie:<tmdb>' / 'show:<tmdb>' -> { id, rating, added }.
+const jfAuth = (token) => ({ Authorization: `MediaBrowser Client="Cinema", Device="Cinema server", DeviceId="cinema-server", Version="${VERSION}", Token="${String(token).replace(/"/g, '')}"` });
+async function jfGet(req, p) {
+  return getJSON(need(C().jellyfin.url, 'Jellyfin URL') + p, { headers: jfAuth(req.headers['x-jellyfin-token']), timeout: 20000 });
+}
+async function jellyfinOwned(req) {
+  if (!req.headers['x-jellyfin-token']) return new Map();
+  const u = await whoAmI(req).catch(() => null);
+  if (!u) return new Map();
+  return cached(`jfown:${u.id}`, 10 * 60e3, async () => {
+    const r = await jfGet(req, `/Items?userId=${u.id}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds,DateCreated&EnableImages=false&EnableUserData=false`);
+    return (r.Items || []).map((it) => {
+      const tmdb = Number((it.ProviderIds || {}).Tmdb || (it.ProviderIds || {}).tmdb) || null;
+      return tmdb ? [kidsKey(it.Type === 'Series' ? 'show' : 'movie', tmdb), { id: it.Id, rating: it.OfficialRating || null, added: it.DateCreated || '' }] : null;
+    }).filter(Boolean);
+  }, { persist: false }).then((pairs) => new Map(pairs)).catch(() => new Map());
+}
+// Cards Sonarr/Radarr don't know but Jellyfin has are in the library too (any depth of a response).
+function markJellyfin(v, owned) {
+  if (!owned.size || !v || typeof v !== 'object') return v;
+  if (Array.isArray(v)) { v.forEach((x) => markJellyfin(x, owned)); return v; }
+  if ((v.type === 'movie' || v.type === 'show') && v.tmdb && v.status === 'missing' && owned.has(kidsKey(v.type, v.tmdb))) { v.status = 'library'; v.jellyfinOnly = true; }
+  for (const k of Object.keys(v)) if (v[k] && typeof v[k] === 'object') markJellyfin(v[k], owned);
+  return v;
+}
+
 // ── kids profiles: only downloaded titles rated up to PARENTAL_MAX_AGE, and none of the adult screens ─
 // req.kids is set by the router from the caller's Jellyfin token.
 async function isKids(req) {
@@ -1010,17 +1052,24 @@ async function isKids(req) {
   try { const u = await whoAmI(req); return !!(profilesDb[u.id] && profilesDb[u.id].kids); } catch { return false; }
 }
 const kidsKey = (type, tmdb) => `${type}:${tmdb}`;
-// Rating from TMDB for the region, else what Radarr/Sonarr hold (US). Unknown = not allowed.
-async function kidsCatalog() {
-  return cached(`kids:${lang()}:${region()}`, 10 * 60e3, async () => {
+// Rating from TMDB for the region, else Jellyfin's, else what Radarr/Sonarr hold. Unknown = not allowed.
+// Per kids user (their Jellyfin library is part of it); the last ones are kept for the image pre-fetch.
+const kidsCatalogs = new Map();
+async function kidsCatalog(req) {
+  const u = req ? await whoAmI(req).catch(() => null) : null;
+  const owned = req ? await jellyfinOwned(req) : new Map();
+  const out = await cached(`kids:${lang()}:${region()}:${u ? u.id : '-'}`, 10 * 60e3, async () => {
     const lib = await library();
-    const movies = [...lib.byTmdbMovie.values()].filter((m) => m.hasFile && m.tmdbId)
-      .map((m) => ({ type: 'movie', tmdb: m.tmdbId, cert: m.certification, added: (m.movieFile && m.movieFile.dateAdded) || m.added }));
-    const shows = [...lib.seriesById.values()].filter((x) => x.tmdbId && x.statistics && x.statistics.episodeFileCount > 0)
-      .map((x) => ({ type: 'show', tmdb: x.tmdbId, cert: x.certification, added: x.added }));
-    const items = await mapLimit(movies.concat(shows), 6, async (it) => {
+    const all = new Map();
+    for (const m of lib.byTmdbMovie.values()) if (m.hasFile && m.tmdbId) all.set(kidsKey('movie', m.tmdbId), { type: 'movie', tmdb: m.tmdbId, cert: m.certification, added: (m.movieFile && m.movieFile.dateAdded) || m.added });
+    for (const x of lib.seriesById.values()) if (x.tmdbId && x.statistics && x.statistics.episodeFileCount > 0) all.set(kidsKey('show', x.tmdbId), { type: 'show', tmdb: x.tmdbId, cert: x.certification, added: x.added });
+    for (const [k, j] of owned) {
+      const [type, id] = k.split(':'), cur = all.get(k);
+      all.set(k, { type, tmdb: Number(id), cert: (cur && cur.cert) || null, jfRating: j.rating, added: (cur && cur.added) || j.added });
+    }
+    const items = await mapLimit([...all.values()], 6, async (it) => {
       const d = await tmdbDetails(it.type, it.tmdb);
-      const certification = certificationOf(it.type, d) || it.cert || null, age = ratingAge(certification);
+      const certification = certificationOf(it.type, d) || it.jfRating || it.cert || null, age = ratingAge(certification);
       if (age == null || age > PARENTAL_MAX_AGE) return null;
       const card = await cardFromTmdb(it.type, it.tmdb);
       return { card, added: it.added || '', genres: (d.genres || []).map((g) => g.name) };
@@ -1028,10 +1077,12 @@ async function kidsCatalog() {
     const ok = items.filter(Boolean);
     return { items: ok, keys: ok.map((x) => kidsKey(x.card.type, x.card.tmdb)) };
   }, { persist: false });
+  if (u) kidsCatalogs.set(u.id, out);
+  return out;
 }
-async function kidsAllowed() { const c = await kidsCatalog(); return new Set(c.keys); }
-async function kidsRows(types) {
-  const all = (await kidsCatalog()).items.filter((x) => types.includes(x.card.type));
+async function kidsAllowed(req) { const c = await kidsCatalog(req); return new Set(c.keys); }
+async function kidsRows(req, types) {
+  const all = (await kidsCatalog(req)).items.filter((x) => types.includes(x.card.type));
   const rows = [];
   for (const type of types) {
     const recent = all.filter((x) => x.card.type === type).sort((a, b) => String(b.added).localeCompare(String(a.added))).slice(0, 20);
@@ -1051,17 +1102,17 @@ async function kidsRows(types) {
   }
   return withStatusRows({ rows: rows.filter((r) => r.items.length), errors: [] });
 }
-async function kidsGuard(type, tmdbId) {
-  if (!(await kidsAllowed()).has(kidsKey(type, tmdbId))) throw new HttpError(403, 'Not available on a kids profile', 'kids_blocked');
+async function kidsGuard(req, type, tmdbId) {
+  if (!(await kidsAllowed(req)).has(kidsKey(type, tmdbId))) throw new HttpError(403, 'Not available on a kids profile', 'kids_blocked');
 }
-async function kidsFilter(items) { const ok = await kidsAllowed(); return items.filter((c) => ok.has(kidsKey(c.type, c.tmdb))); }
+async function kidsFilter(req, items) { const ok = await kidsAllowed(req); return items.filter((c) => ok.has(kidsKey(c.type, c.tmdb))); }
 const fold = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-async function kidsSearch(q) {
+async function kidsSearch(req, q) {
   if (!q || q.trim().length < 2) return { items: [] };
-  const want = fold(q.trim()), cat = await kidsCatalog();
+  const want = fold(q.trim()), cat = await kidsCatalog(req);
   const local = cat.items.map((x) => x.card).filter((c) => fold(c.title).includes(want));
   const seen = new Set(local.map((c) => kidsKey(c.type, c.tmdb)));
-  const tm = await search(q).then((r) => kidsFilter(r.items)).catch(() => []);
+  const tm = await search(q).then((r) => kidsFilter(req, r.items)).catch(() => []);
   const items = local.concat(tm.filter((c) => !seen.has(kidsKey(c.type, c.tmdb))));
   const lib = await library().catch(() => null);
   return { items: lib ? items.map((c) => ({ ...c, ...statusOf(lib, c.type, c) })) : items };
@@ -1125,21 +1176,21 @@ const routes = [
   ['PUT', /^\/api\/settings$/, async (m, u, req) => { const patch = await readBody(req); checkPin(req); config.update(patch); clearCaches(false); delugeCookie = null; warm(false); return { ok: true, settings: config.masked() }; }],
   ['GET', /^\/api\/settings\/status$/, () => status()],
   ['GET', /^\/api\/settings\/options$/, () => options()],
-  ['GET', /^\/api\/home$/, (m, u, req) => (req.kids ? kidsRows(['movie', 'show']) : home())],
-  ['GET', /^\/api\/browse\/(show|movie)$/, (m, u, req) => (req.kids ? kidsRows([m[1]]) : browse(m[1]))],
+  ['GET', /^\/api\/home$/, (m, u, req) => (req.kids ? kidsRows(req, ['movie', 'show']) : home())],
+  ['GET', /^\/api\/browse\/(show|movie)$/, (m, u, req) => (req.kids ? kidsRows(req, [m[1]]) : browse(m[1]))],
   ['GET', /^\/api\/search$/, async (m, u, req) => {
     const q = u.searchParams.get('q');
     if (!req.kids) return search(q);
-    return kidsSearch(q);
+    return kidsSearch(req, q);
   }],
   ['GET', /^\/api\/item\/(show|movie)\/(\d+)$/, async (m, u, req) => {
     if (!req.kids) return item(m[1], Number(m[2]));
-    await kidsGuard(m[1], Number(m[2]));
+    await kidsGuard(req, m[1], Number(m[2]));
     const d = await item(m[1], Number(m[2]));
-    return { ...d, recommendations: await kidsFilter(d.recommendations || []), subtitlesMissing: [] };
+    return { ...d, recommendations: await kidsFilter(req, d.recommendations || []), subtitlesMissing: [] };
   }],
   ['GET', /^\/api\/profiles$/, () => profilesList()],
-  ['GET', /^\/api\/kids\/allowed$/, async (m, u, req) => ({ kids: await isKids(req), keys: (await isKids(req)) ? (await kidsCatalog()).keys : null })],
+  ['GET', /^\/api\/kids\/allowed$/, async (m, u, req) => ({ kids: await isKids(req), keys: (await isKids(req)) ? (await kidsCatalog(req)).keys : null })],
   ['GET', /^\/api\/profile\/me$/, (m, u, req) => myProfile(req)],
   ['PUT', /^\/api\/profile\/me$/, async (m, u, req) => updateProfile(req, await readBody(req))],
   ['POST', /^\/api\/profile\/([\w-]{1,64})\/unlock$/, async (m, u, req) => unlockProfile(m[1], await readBody(req))],
@@ -1149,13 +1200,19 @@ const routes = [
     const p = await person(Number(m[1]));
     if (!req.kids) return p;
     const rows = [];
-    for (const r of p.rows) { const items = await kidsFilter(r.items); if (items.length) rows.push({ ...r, items }); }
+    for (const r of p.rows) { const items = await kidsFilter(req, r.items); if (items.length) rows.push({ ...r, items }); }
     return { ...p, rows };
   }],
   ['POST', /^\/api\/add$/, body(add)],
   ['GET', /^\/api\/releases\/(show|movie)\/(\d+)$/, (m, u) => releases(m[1], Number(m[2]), u.searchParams.get('season'), u.searchParams.get('episodeId'))],
   ['POST', /^\/api\/grab$/, body(grab)],
-  ['GET', /^\/api\/season\/(\d+)\/(\d+)$/, async (m, u, req) => { if (req.kids) await kidsGuard('show', Number(m[1])); return season(Number(m[1]), Number(m[2])); }],
+  ['GET', /^\/api\/season\/(\d+)\/(\d+)$/, async (m, u, req) => {
+    if (req.kids) await kidsGuard(req, 'show', Number(m[1]));
+    return season(Number(m[1]), Number(m[2])).catch(async (e) => {
+      if (e.code !== 'not_in_library') throw e;
+      return jellyfinSeason(req, Number(m[1]), Number(m[2]));   // only in Jellyfin
+    });
+  }],
   ['POST', /^\/api\/episode\/search$/, body(episodeSearch)],
   ['POST', /^\/api\/season\/search$/, body(seasonSearch)],
   ['POST', /^\/api\/episode\/subtitles$/, body(episodeSubtitles)],
@@ -1271,7 +1328,9 @@ http.createServer(async (req, res) => {
       try {
         req.kids = u.pathname.startsWith('/api/') && !u.pathname.startsWith('/api/profile') ? await isKids(req) : false;
         if (req.kids && KIDS_BLOCKED.test(u.pathname)) throw new HttpError(403, 'Not available on a kids profile', 'kids_blocked');
-        const out = JSON.stringify(await fn(m, u, req)).replace(/https:\/\/image\.tmdb\.org\/t\/p\//g, `http://${req.headers.host}/img/`);
+        let result = await fn(m, u, req);
+        if (req.method === 'GET' && /^\/api\/(home|browse|search|item|person)/.test(u.pathname)) result = markJellyfin(result, await jellyfinOwned(req));
+        const out = JSON.stringify(result).replace(/https:\/\/image\.tmdb\.org\/t\/p\//g, `http://${req.headers.host}/img/`);
         res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8' }); return res.end(out);
       } catch (e) {
         if (e.status !== 401) log(req.method, u.pathname, e.message);
