@@ -1029,12 +1029,58 @@ async function jellyfinOwned(req) {
   const u = await whoAmI(req).catch(() => null);
   if (!u) return new Map();
   return cached(`jfown:${u.id}`, 10 * 60e3, async () => {
-    const r = await jfGet(req, `/Items?userId=${u.id}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds,DateCreated&EnableImages=false&EnableUserData=false`);
+    const r = await jfGet(req, `/Items?userId=${u.id}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds,DateCreated,Path&EnableImages=false&EnableUserData=false`);
     return (r.Items || []).map((it) => {
       const tmdb = Number((it.ProviderIds || {}).Tmdb || (it.ProviderIds || {}).tmdb) || null;
-      return tmdb ? [kidsKey(it.Type === 'Series' ? 'show' : 'movie', tmdb), { id: it.Id, rating: it.OfficialRating || null, added: it.DateCreated || '' }] : null;
+      return tmdb ? [kidsKey(it.Type === 'Series' ? 'show' : 'movie', tmdb), { id: it.Id, rating: it.OfficialRating || null, added: it.DateCreated || '', path: it.Path || null }] : null;
     }).filter(Boolean);
-  }, { persist: false }).then((pairs) => new Map(pairs)).catch(() => new Map());
+  }, { persist: false }).then((pairs) => { const owned = new Map(pairs); adoptJellyfinOnly(owned); return owned; }).catch(() => new Map());
+}
+
+// Series put straight into Jellyfin's folders get added to Sonarr on their existing folder: monitored for
+// what is already there only, no search, so nothing is downloaded again. A folder Sonarr/Radarr can't see under
+// their root folders (by name) is left alone.
+const adoptTried = new Set();
+let adopting = null;
+function adoptJellyfinOnly(owned) {
+  if (adopting) return;
+  adopting = (async () => {
+    const lib = await library();
+    const todo = [...owned.entries()].filter(([k, j]) => {
+      if (adoptTried.has(k) || !j.path) return false;
+      const [type, id] = k.split(':');
+      return type === 'show' && has('sonarr') && !lib.byTmdbShow.has(Number(id));   // series only (movies stay as they are)
+    });
+    for (const [k, j] of todo) {
+      adoptTried.add(k);
+      const [type, id] = k.split(':');
+      try { const r = await adopt(type, Number(id), j.path); log('adopted from Jellyfin', k, JSON.stringify(r)); } catch (e) { log('adopt failed', k, e.message); }
+    }
+    if (todo.length) store.del('library');
+  })().catch((e) => log('adopt failed', e.message)).finally(() => { adopting = null; });
+}
+async function adopt(type, tmdbId, jfPath) {
+  const svc = type === 'show' ? 'sonarr' : 'radarr';
+  const folder = jfPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop().toLowerCase();
+  const roots = await arr(svc, '/api/v3/rootfolder');
+  const hit = roots.flatMap((r) => r.unmappedFolders || []).find((f) => String(f.name).toLowerCase() === folder);
+  if (!hit) return { skipped: `no unmapped folder named "${folder}" under ${svc}'s root folders` };
+  if (type === 'show') {
+    const card = await cardFromTmdb('show', tmdbId);
+    if (!card.tvdb) return { skipped: 'no TVDB id' };
+    const [found] = await arr('sonarr', `/api/v3/series/lookup?term=tvdb:${card.tvdb}`);
+    if (!found) return { skipped: 'Sonarr lookup found nothing' };
+    if (found.id) return { already: found.id };
+    const s = await arr('sonarr', '/api/v3/series', { method: 'POST', body: JSON.stringify({ ...found, path: hit.path, qualityProfileId: await pickProfile('sonarr'),
+      monitored: true, seasonFolder: true, addOptions: { monitor: 'existing', searchForMissingEpisodes: false, searchForCutoffUnmetEpisodes: false } }) });
+    return { sonarr: s.id, path: hit.path };
+  }
+  const [found] = await arr('radarr', `/api/v3/movie/lookup?term=tmdb:${tmdbId}`);
+  if (!found) return { skipped: 'Radarr lookup found nothing' };
+  if (found.id) return { already: found.id };
+  const m = await arr('radarr', '/api/v3/movie', { method: 'POST', body: JSON.stringify({ ...found, path: hit.path, qualityProfileId: await pickProfile('radarr'),
+    monitored: true, minimumAvailability: 'released', addOptions: { searchForMovie: false } }) });
+  return { radarr: m.id, path: hit.path };
 }
 // Cards Sonarr/Radarr don't know but Jellyfin has are in the library too (any depth of a response).
 function markJellyfin(v, owned) {
