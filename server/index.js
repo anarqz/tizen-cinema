@@ -1181,10 +1181,39 @@ const routes = [
 ];
 
 const WEB = path.join(__dirname, 'web');
+// TMDB images through this server: older TVs (Tizen 5.5) can no longer open image.tmdb.org's HTTPS CDN,
+// and a LAN copy is faster anyway. Kept in DATA_DIR/img; API responses point at /img/... on this host.
+const IMG_DIR = path.join(config.DATA_DIR, 'img');
+const IMG_TYPES = { jpg: 'image/jpeg', png: 'image/png', svg: 'image/svg+xml' };
+async function serveImage(res, size, file) {
+  const type = IMG_TYPES[file.split('.').pop()], local = path.join(IMG_DIR, `${size}_${file}`);
+  const headers = { 'Content-Type': type, 'Cache-Control': 'public, max-age=2592000', 'Access-Control-Allow-Origin': '*' };
+  try { const st = fs.statSync(local); res.writeHead(200, { ...headers, 'Content-Length': st.size }); return fs.createReadStream(local).pipe(res); } catch { /* not cached yet */ }
+  try {
+    const r = await fetch(`https://image.tmdb.org/t/p/${size}/${file}`, { signal: AbortSignal.timeout(20000) });
+    if (!r.ok) { res.writeHead(r.status === 404 ? 404 : 502); return res.end(); }
+    const buf = Buffer.from(await r.arrayBuffer());
+    fs.mkdirSync(IMG_DIR, { recursive: true });
+    fs.writeFileSync(local + '.tmp', buf); fs.renameSync(local + '.tmp', local);
+    res.writeHead(200, { ...headers, 'Content-Length': buf.length }); res.end(buf);
+  } catch (e) { log('img', size, file, e.message); res.writeHead(502); res.end(); }
+}
+function pruneImages() {   // drop images not used for 60 days
+  let n = 0;
+  try {
+    for (const f of fs.readdirSync(IMG_DIR)) {
+      const p = path.join(IMG_DIR, f);
+      if (Date.now() - fs.statSync(p).atimeMs > 60 * DAY) { fs.unlinkSync(p); n++; }
+    }
+  } catch { /* no dir yet */ }
+  if (n) log(`pruned ${n} cached images`);
+}
 http.createServer(async (req, res) => {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, X-Cinema-Pin, X-Jellyfin-Token', 'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS' };
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
   const u = new URL(req.url, 'http://x');
+  const im = req.method === 'GET' && u.pathname.match(/^\/img\/(w\d{2,4}|h\d{2,4}|original)\/([\w-]{4,80}\.(?:jpg|png|svg))$/);
+  if (im) return serveImage(res, im[1], im[2]);
   const tf = req.method === 'GET' && u.pathname.match(/^\/trailers\/([\w-]{6,20})\.mp4$/);
   if (tf) return trailers.serve(req, res, tf[1]);
   const tm = req.method === 'GET' && u.pathname.match(/^\/trailer\/([\w-]{6,20})$/);
@@ -1199,7 +1228,7 @@ http.createServer(async (req, res) => {
       try {
         req.kids = u.pathname.startsWith('/api/') && !u.pathname.startsWith('/api/profile') ? await isKids(req) : false;
         if (req.kids && KIDS_BLOCKED.test(u.pathname)) throw new HttpError(403, 'Not available on a kids profile', 'kids_blocked');
-        const out = JSON.stringify(await fn(m, u, req));
+        const out = JSON.stringify(await fn(m, u, req)).replace(/https:\/\/image\.tmdb\.org\/t\/p\//g, `http://${req.headers.host}/img/`);
         res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8' }); return res.end(out);
       } catch (e) {
         if (e.status !== 401) log(req.method, u.pathname, e.message);
@@ -1211,7 +1240,7 @@ http.createServer(async (req, res) => {
   res.writeHead(404, cors); res.end();
 }).listen(PORT, '0.0.0.0', () => {
   log(`Cinema ${VERSION} listening on :${PORT} (data: ${config.DATA_DIR})`);
-  store.prune();
+  store.prune(); pruneImages();
   library().catch(() => {});                    // live library state ready before the first request
   setTimeout(() => warm(false), 3000);          // fill whatever is missing or stale
   scheduleDaily(4, () => warm(true));           // full refresh every day at 04:00
