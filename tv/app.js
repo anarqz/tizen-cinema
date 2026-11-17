@@ -111,6 +111,17 @@
   // ── profiles (Jellyfin users) ────────────────────────────────────────────────
   // Profile PINs live on the Cinema server; unlockedId is the profile whose PIN was entered (or that has none) this run.
   var profilesInfo = {}, unlockedId = null;
+  // Kids profile: the server only serves allowed titles; the TV also hides the adult screens and actions.
+  var kidsMode = false, kidsKeys = {};
+  function loadKids() {
+    if (!JF.signedIn()) { kidsMode = false; kidsKeys = {}; return Promise.resolve(false); }
+    return api('/api/kids/allowed').then(function (r) {
+      kidsMode = !!r.kids; kidsKeys = {};
+      (r.keys || []).forEach(function (k) { kidsKeys[k] = true; });
+      return kidsMode;
+    }).catch(function () { return kidsMode; });
+  }
+  function kidsOk(c) { return !kidsMode || !!kidsKeys[c.type + ':' + c.tmdb]; }
   function loadProfilesInfo() {
     return api('/api/profiles').then(function (p) { profilesInfo = p || {}; return profilesInfo; }).catch(function () { return profilesInfo; });
   }
@@ -224,9 +235,14 @@
 
   function onSignedIn() {
     paintAvatar();
-    BROWSES.forEach(function (b) { b.resume = null; });
-    Discover.loadResume();
-    if (current && current.mount && current !== Settings) current.mount($('screen'));
+    loadKids().then(function () {
+      paintRail();
+      BROWSES.forEach(function (b) { b.rows = null; b.resume = null; b.r = 0; b.c = 0; });
+      Search.reset && Search.reset();
+      if (kidsMode && (current === Downloads || current === Upcoming)) return showTab(ORDER.indexOf('discover'));
+      Discover.loadResume();
+      if (current && current.mount) current.mount($('screen'));
+    });
   }
 
   // ── playback entry points ──────────────────────────────────────────────────
@@ -367,6 +383,7 @@
         });
       }).then(function (cards) {
         if (onlyType) cards = cards.filter(function (c) { return c.type === onlyType; });
+        cards = cards.filter(kidsOk);
         var had = !!(self.resume && self.resume.items.length);
         self.resume = { id: 'resume', kind: 'resume', titleKey: 'row.continue', items: cards };
         if (!had && cards.length && self.rows && self.r > 0) self.r++;
@@ -465,6 +482,7 @@
   var Search = {
     q: '', zone: 'kbd', kr: 0, kc: 0, items: [], ri: 0, timer: null, seq: 0,
     mount: function (el) { this.el = el; setBackdrop(''); this.draw(); },
+    reset: function () { this.q = ''; this.items = []; this.ri = 0; this.zone = 'kbd'; },
     kbdRows: function () {
       var rows = []; for (var i = 0; i < KEYS.length; i += 9) rows.push(KEYS.slice(i, i + 9));
       rows.push(['space', 'delete', 'clear']); return rows;
@@ -1042,6 +1060,7 @@
     'prefs.metadataLanguage': ['en-US', 'pt-BR', 'pt-PT', 'es-ES', 'es-MX', 'fr-FR', 'de-DE', 'it-IT', 'ja-JP'],
     'prefs.region': ['US', 'BR', 'PT', 'GB', 'ES', 'MX', 'FR', 'DE', 'IT', 'CA', 'AU']
   };
+  function secs() { return kidsMode ? ['app'] : SECTIONS; }
   var Settings = {
     s: null, status: {}, options: { sonarrProfiles: [], radarrProfiles: [] }, sec: 0, f: 0, zone: 'sec',
     mount: function (el) {
@@ -1052,6 +1071,7 @@
     load: function () {
       var self = this;
       this.loadMe();
+      if (kidsMode) { this.sec = 0; this.s = {}; this.status = {}; return this.draw(); }
       api('/api/settings').then(function (r) {
         self.s = r.settings; self.draw(); self.test();
         api('/api/settings/options').then(function (o) { self.options = o; }).catch(function () {});
@@ -1075,12 +1095,12 @@
     fields: function (sec) {
       if (sec === 'app') {
         return [{ id: 'lang', label: t('set.language'), value: (I18n.langs.filter(function (l) { return l[0] === I18n.lang(); })[0] || [])[1] },
-                { id: 'server', label: t('set.server'), value: U.API },
+                kidsMode ? null : { id: 'server', label: t('set.server'), value: U.API },
                 { id: 'profile', label: t('nav.profile'), value: JF.current() ? JF.current().userName : '—' },
                 { id: 'pfPin', label: t('pf.pin'), value: !this.me ? '—' : this.me.kids ? t('pf.kidsNoPin') : this.me.locked ? t('set.secretOn') : t('set.secretEmpty') },
                 { id: 'pfKids', label: t('pf.kids'), value: !this.me ? '—' : this.me.kids ? t('pf.yes') : t('pf.no') },
                 { id: 'signout', label: t('profile.signout'), value: '' },
-                { id: 'about', label: t('set.about'), value: t('set.version', { v: publicCfg ? publicCfg.version : '' }) }];
+                { id: 'about', label: t('set.about'), value: t('set.version', { v: publicCfg ? publicCfg.version : '' }) }].filter(Boolean);
       }
       var f = this.s[sec];
       return Object.keys(f).map(function (k) {
@@ -1093,8 +1113,8 @@
     statusDot: function (sec) { var st = this.status[sec]; return st ? '<span class="sdot ' + st.state + '"></span>' : ''; },
     draw: function () {
       if (!this.s) return;
-      var self = this, sec = SECTIONS[this.sec], fields = this.fields(sec), st = this.status[sec];
-      var left = SECTIONS.map(function (s, i) {
+      var self = this, sec = secs()[this.sec], fields = this.fields(sec), st = this.status[sec];
+      var left = secs().map(function (s, i) {
         return '<div class="set-sec' + (i === self.sec ? (self.zone === 'sec' ? ' focus' : ' sel') : '') + '">' + self.statusDot(s) +
           esc(s === 'app' ? t('set.app') : t('sec.' + s)) + '</div>';
       }).join('');
@@ -1149,7 +1169,7 @@
       });
     },
     edit: function (f) {
-      var self = this, sec = SECTIONS[this.sec];
+      var self = this, sec = secs()[this.sec];
       if (sec === 'app') {
         if (f.id === 'lang') {
           var i = I18n.langs.map(function (l) { return l[0]; }).indexOf(I18n.lang());
@@ -1176,10 +1196,10 @@
     },
     key: function (k) {
       if (!this.s) return k !== K.LEFT;
-      var fields = this.fields(SECTIONS[this.sec]), max = fields.length + (SECTIONS[this.sec] === 'app' ? -1 : 0);
+      var fields = this.fields(secs()[this.sec]), max = fields.length + (secs()[this.sec] === 'app' ? -1 : 0);
       if (this.zone === 'sec') {
         if (k === K.UP) this.sec = Math.max(0, this.sec - 1);
-        else if (k === K.DOWN) this.sec = Math.min(SECTIONS.length - 1, this.sec + 1);
+        else if (k === K.DOWN) this.sec = Math.min(secs().length - 1, this.sec + 1);
         else if (k === K.RIGHT || k === K.ENTER) { this.zone = 'field'; this.f = 0; }
         else if (k === K.LEFT) return false;
       } else {
@@ -1310,6 +1330,7 @@
           else if (!JF.signedIn()) b.push({ id: 'signin', label: '▶  ' + t('title.watch'), primary: true });
         }
         if (d.trailerYouTubeId) b.push({ id: 'trailer', label: '▷  ' + t('title.trailer') });
+        if (kidsMode) return b;
         if (d.status === 'missing') b.push({ id: 'add', label: '+  ' + t('title.add'), primary: !b.length || b[0].id === 'trailer' });
         else b.push({ id: 'none', label: '✓  ' + t('status.' + d.status) + (d.type === 'show' && d.total ? ' · ' + d.have + '/' + d.total : '') });
         if (d.status !== 'missing' && d.type === 'movie') b.push({ id: 'releases', label: t('title.versions') });
@@ -1516,6 +1537,7 @@
       ep: function () { return this.data && this.data.episodes[this.i]; },
       sync: { key: 'sync.season', p: null, running: false, err: false, idle: true },
       head: function () {
+        if (kidsMode) return [];
         var s = this.sync;
         return [{ id: 'seasonSync', label: (s.running || s.idle ? '⟳  ' : s.err ? '✗  ' : '✓  ') + t(s.key, s.p || {}) },
                 { id: 'seasonAuto', label: t('season.searchAll') }, { id: 'seasonPick', label: t('season.pickPack') }];
@@ -1524,6 +1546,7 @@
         if (!e) return [];
         var a = [];
         if (e.status === 'downloaded') a.push({ id: 'play', label: '▶  ' + t('title.watch'), primary: true });
+        if (kidsMode) return a;
         if (e.status === 'blocked') a.push({ id: 'fixImport', label: t('season.fixImport'), primary: true });
         if (e.status === 'missing') a.push({ id: 'auto', label: t('season.searchAuto'), primary: true });
         if (e.status !== 'unaired') a.push({ id: 'pick', label: e.status === 'downloaded' ? t('season.change') : t('season.pick') });
@@ -1582,7 +1605,7 @@
         if (!this.data) return true;
         var n2 = this.data.episodes.length, acts = this.actions(this.ep());
         if (this.zone === 'list') {
-          if (k === K.UP) { if (this.i > 0) { this.i--; this.drawPanel(); } else { this.zone = 'head'; this.h = 0; } }
+          if (k === K.UP) { if (this.i > 0) { this.i--; this.drawPanel(); } else if (this.head().length) { this.zone = 'head'; this.h = 0; } }
           else if (k === K.DOWN) { if (this.i < n2 - 1) { this.i++; this.drawPanel(); } }
           else if (k === K.ENTER && acts[0] && acts[0].id === 'play') { this.run(acts[0]); return true; }   // OK plays straight away
           else if (k === K.RIGHT || k === K.ENTER) { if (acts.length) { this.zone = 'act'; this.a = 0; } }
@@ -1706,8 +1729,10 @@
     el.textContent = img ? '' : (s ? s.userName.charAt(0).toUpperCase() : '?');
     paintRailLabels();
   }
+  function railHidden(i) { return kidsMode && (ORDER[i] === 'downloads' || ORDER[i] === 'upcoming'); }
   function paintRail() {
     var items = document.querySelectorAll('.rail-item');
+    for (var h = 0; h < items.length; h++) items[h].classList.toggle('hidden', railHidden(h));
     $('rail').classList.toggle('open', focusArea === 'rail');
     for (var n = 0; n < items.length; n++) {
       items[n].classList.toggle('active', n === tab);
@@ -1740,8 +1765,11 @@
     if (overlayOpen()) { stack[stack.length - 1].key(k); return; }
     if (!current) return;
     if (focusArea === 'rail') {
-      if (k === K.UP && railFocus > 0) { railFocus--; paintRail(); }
-      else if (k === K.DOWN && railFocus < ORDER.length - 1) { railFocus++; paintRail(); }
+      if (k === K.UP || k === K.DOWN) {
+        var nf = railFocus, step = k === K.UP ? -1 : 1;
+        do { nf += step; } while (nf >= 0 && nf < ORDER.length && railHidden(nf));
+        if (nf >= 0 && nf < ORDER.length) { railFocus = nf; paintRail(); }
+      }
       else if (k === K.RIGHT || k === K.ENTER) {
         if (ORDER[railFocus] === 'profile') { if (k === K.ENTER) pushOverlay(Profiles(null, true)); return; }
         focusArea = 'content'; if (railFocus !== tab) showTab(railFocus); else setArea('content');
@@ -1764,8 +1792,8 @@
       paintAvatar();
       BROWSES.forEach(function (b) { b.rows = null; b.resume = null; });
       if (!cfg.jellyfinUrl || !cfg.ready) { toast(t('setup.noJellyfin'), 8000); return showTab(ORDER.indexOf('settings')); }
-      showTab(1);
-      if (!JF.signedIn()) return pushOverlay(Profiles(null, false));
+      if (!JF.signedIn()) { showTab(1); return pushOverlay(Profiles(null, false)); }
+      loadKids().then(function () { showTab(1); });
       var cur = JF.current();
       loadProfilesInfo().then(function () {
         if (isLocked(cur.userId) && unlockedId !== cur.userId) pushOverlay(Profiles(null, false));

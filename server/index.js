@@ -943,7 +943,11 @@ async function whoAmI(req) {
   const hit = whoCache.get(token);
   if (hit && Date.now() - hit.at < 10 * 60e3) return hit.user;
   const me = await getJSON(need(C().jellyfin.url, 'Jellyfin URL') + '/Users/Me', { headers: { Authorization: 'MediaBrowser Client="Cinema", Device="Cinema server", DeviceId="cinema-server", Version="' + VERSION + '", Token="' + token.replace(/"/g, '') + '"' }, timeout: 8000 })
-    .catch(() => { throw new HttpError(401, 'Jellyfin session not valid', 'no_profile'); });
+    .catch((e) => {
+      if (hit && !/ 40[13]/.test(e.message)) return null;   // Jellyfin unreachable: trust the last answer for this token
+      throw new HttpError(401, 'Jellyfin session not valid', 'no_profile');
+    });
+  if (!me) return hit.user;
   const user = { id: me.Id, name: me.Name };
   whoCache.set(token, { at: Date.now(), user });
   return user;
@@ -995,6 +999,66 @@ function parentalUnlock(b) {
   tryPin('adult', () => pins.some((h) => pinMatches(h, b && b.pin)));
   return { ok: true };
 }
+
+// ── kids profiles: only downloaded titles rated up to PARENTAL_MAX_AGE, and none of the adult screens ─
+// req.kids is set by the router from the caller's Jellyfin token.
+async function isKids(req) {
+  if (!req.headers['x-jellyfin-token']) return false;
+  try { const u = await whoAmI(req); return !!(profilesDb[u.id] && profilesDb[u.id].kids); } catch { return false; }
+}
+const kidsKey = (type, tmdb) => `${type}:${tmdb}`;
+// Rating from TMDB for the region, else what Radarr/Sonarr hold (US). Unknown = not allowed.
+async function kidsCatalog() {
+  return cached(`kids:${lang()}:${region()}`, 10 * 60e3, async () => {
+    const lib = await library();
+    const movies = [...lib.byTmdbMovie.values()].filter((m) => m.hasFile && m.tmdbId)
+      .map((m) => ({ type: 'movie', tmdb: m.tmdbId, cert: m.certification, added: (m.movieFile && m.movieFile.dateAdded) || m.added }));
+    const shows = [...lib.seriesById.values()].filter((x) => x.tmdbId && x.statistics && x.statistics.episodeFileCount > 0)
+      .map((x) => ({ type: 'show', tmdb: x.tmdbId, cert: x.certification, added: x.added }));
+    const items = await mapLimit(movies.concat(shows), 6, async (it) => {
+      const d = await tmdbDetails(it.type, it.tmdb);
+      const certification = certificationOf(it.type, d) || it.cert || null, age = ratingAge(certification);
+      if (age == null || age > PARENTAL_MAX_AGE) return null;
+      const card = await cardFromTmdb(it.type, it.tmdb);
+      return { card, added: it.added || '', genres: (d.genres || []).map((g) => g.name) };
+    });
+    const ok = items.filter(Boolean);
+    return { items: ok, keys: ok.map((x) => kidsKey(x.card.type, x.card.tmdb)) };
+  }, { persist: false });
+}
+async function kidsAllowed() { const c = await kidsCatalog(); return new Set(c.keys); }
+async function kidsRows(types) {
+  const all = (await kidsCatalog()).items.filter((x) => types.includes(x.card.type));
+  const rows = [];
+  for (const type of types) {
+    const recent = all.filter((x) => x.card.type === type).sort((a, b) => String(b.added).localeCompare(String(a.added))).slice(0, 20);
+    rows.push({ id: `recent-${type}s`, titleKey: type === 'show' ? 'row.recentShows' : 'row.recentMovies', items: recent.map((x) => x.card) });
+  }
+  const byGenre = new Map();
+  for (const x of all) for (const g of x.genres) { if (!byGenre.has(g)) byGenre.set(g, []); byGenre.get(g).push(x.card); }
+  [...byGenre.entries()].filter(([, v]) => v.length >= 2).sort((a, b) => b[1].length - a[1].length).slice(0, 12)
+    .forEach(([g, v]) => rows.push({ id: `genre-${g}`, title: g, items: v.slice(0, 30) }));
+  const az = all.map((x) => x.card).sort((a, b) => String(a.title).localeCompare(String(b.title)));
+  rows.push({ id: 'all', titleKey: 'row.kidsAll', items: az });
+  return withStatusRows({ rows: rows.filter((r) => r.items.length), errors: [] });
+}
+async function kidsGuard(type, tmdbId) {
+  if (!(await kidsAllowed()).has(kidsKey(type, tmdbId))) throw new HttpError(403, 'Not available on a kids profile', 'kids_blocked');
+}
+async function kidsFilter(items) { const ok = await kidsAllowed(); return items.filter((c) => ok.has(kidsKey(c.type, c.tmdb))); }
+const fold = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+async function kidsSearch(q) {
+  if (!q || q.trim().length < 2) return { items: [] };
+  const want = fold(q.trim()), cat = await kidsCatalog();
+  const local = cat.items.map((x) => x.card).filter((c) => fold(c.title).includes(want));
+  const seen = new Set(local.map((c) => kidsKey(c.type, c.tmdb)));
+  const tm = await search(q).then((r) => kidsFilter(r.items)).catch(() => []);
+  const items = local.concat(tm.filter((c) => !seen.has(kidsKey(c.type, c.tmdb))));
+  const lib = await library().catch(() => null);
+  return { items: lib ? items.map((c) => ({ ...c, ...statusOf(lib, c.type, c) })) : items };
+}
+// Routes a kids profile cannot use at all (downloads, adding, settings, subtitles, sync…).
+const KIDS_BLOCKED = /^\/api\/(settings|add|releases|grab|episode\/|season\/search|subs\/|downloads|torrent|upcoming|sync|parental\/unlock)/;
 
 // ── settings, status, public config ─────────────────────────────────────────
 function checkPin(req) {
@@ -1052,21 +1116,37 @@ const routes = [
   ['PUT', /^\/api\/settings$/, async (m, u, req) => { const patch = await readBody(req); checkPin(req); config.update(patch); clearCaches(false); delugeCookie = null; warm(false); return { ok: true, settings: config.masked() }; }],
   ['GET', /^\/api\/settings\/status$/, () => status()],
   ['GET', /^\/api\/settings\/options$/, () => options()],
-  ['GET', /^\/api\/home$/, () => home()],
-  ['GET', /^\/api\/browse\/(show|movie)$/, (m) => browse(m[1])],
-  ['GET', /^\/api\/search$/, (m, u) => search(u.searchParams.get('q'))],
-  ['GET', /^\/api\/item\/(show|movie)\/(\d+)$/, (m) => item(m[1], Number(m[2]))],
+  ['GET', /^\/api\/home$/, (m, u, req) => (req.kids ? kidsRows(['movie', 'show']) : home())],
+  ['GET', /^\/api\/browse\/(show|movie)$/, (m, u, req) => (req.kids ? kidsRows([m[1]]) : browse(m[1]))],
+  ['GET', /^\/api\/search$/, async (m, u, req) => {
+    const q = u.searchParams.get('q');
+    if (!req.kids) return search(q);
+    return kidsSearch(q);
+  }],
+  ['GET', /^\/api\/item\/(show|movie)\/(\d+)$/, async (m, u, req) => {
+    if (!req.kids) return item(m[1], Number(m[2]));
+    await kidsGuard(m[1], Number(m[2]));
+    const d = await item(m[1], Number(m[2]));
+    return { ...d, recommendations: await kidsFilter(d.recommendations || []), subtitlesMissing: [] };
+  }],
   ['GET', /^\/api\/profiles$/, () => profilesList()],
+  ['GET', /^\/api\/kids\/allowed$/, async (m, u, req) => ({ kids: await isKids(req), keys: (await isKids(req)) ? (await kidsCatalog()).keys : null })],
   ['GET', /^\/api\/profile\/me$/, (m, u, req) => myProfile(req)],
   ['PUT', /^\/api\/profile\/me$/, async (m, u, req) => updateProfile(req, await readBody(req))],
   ['POST', /^\/api\/profile\/([\w-]{1,64})\/unlock$/, async (m, u, req) => unlockProfile(m[1], await readBody(req))],
   ['POST', /^\/api\/parental\/check$/, async (m, u, req) => parentalCheck(req, await readBody(req))],
   ['POST', /^\/api\/parental\/unlock$/, body(parentalUnlock)],
-  ['GET', /^\/api\/person\/(\d+)$/, (m) => person(Number(m[1]))],
+  ['GET', /^\/api\/person\/(\d+)$/, async (m, u, req) => {
+    const p = await person(Number(m[1]));
+    if (!req.kids) return p;
+    const rows = [];
+    for (const r of p.rows) { const items = await kidsFilter(r.items); if (items.length) rows.push({ ...r, items }); }
+    return { ...p, rows };
+  }],
   ['POST', /^\/api\/add$/, body(add)],
   ['GET', /^\/api\/releases\/(show|movie)\/(\d+)$/, (m, u) => releases(m[1], Number(m[2]), u.searchParams.get('season'), u.searchParams.get('episodeId'))],
   ['POST', /^\/api\/grab$/, body(grab)],
-  ['GET', /^\/api\/season\/(\d+)\/(\d+)$/, (m) => season(Number(m[1]), Number(m[2]))],
+  ['GET', /^\/api\/season\/(\d+)\/(\d+)$/, async (m, u, req) => { if (req.kids) await kidsGuard('show', Number(m[1])); return season(Number(m[1]), Number(m[2])); }],
   ['POST', /^\/api\/episode\/search$/, body(episodeSearch)],
   ['POST', /^\/api\/season\/search$/, body(seasonSearch)],
   ['POST', /^\/api\/episode\/subtitles$/, body(episodeSubtitles)],
@@ -1080,7 +1160,7 @@ const routes = [
   ['GET', /^\/api\/torrent\/([a-fA-F0-9]{40})$/, (m) => torrentDetail(m[1])],
   ['POST', /^\/api\/torrent\/([a-fA-F0-9]{40})\/(\w+)$/, async (m, u, req) => torrentAction(m[1], m[2], await readBody(req))],
   ['GET', /^\/api\/upcoming$/, () => upcoming()],
-  ['GET', /^\/api\/progress$/, () => progress()],
+  ['GET', /^\/api\/progress$/, (m, u, req) => (req.kids ? { items: {} } : progress())],
   ['POST', /^\/api\/sync$/, body((b) => syncNow(b && b.scope))],
   ['GET', /^\/api\/sync\/attention$/, () => attention()],
   ['POST', /^\/api\/sync\/resolve$/, body(resolve)],
@@ -1111,6 +1191,8 @@ http.createServer(async (req, res) => {
     const m = u.pathname.match(re);
     if (m && req.method === method) {
       try {
+        req.kids = u.pathname.startsWith('/api/') && !u.pathname.startsWith('/api/profile') ? await isKids(req) : false;
+        if (req.kids && KIDS_BLOCKED.test(u.pathname)) throw new HttpError(403, 'Not available on a kids profile', 'kids_blocked');
         const out = JSON.stringify(await fn(m, u, req));
         res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8' }); return res.end(out);
       } catch (e) {

@@ -34,6 +34,7 @@ html, body {
   height: 64px; margin: 0 0 14px 22px; padding: 0 18px; border-radius: 32px; display: flex; align-items: center;
   color: rgba(255,255,255,.55); white-space: nowrap; overflow: hidden;
 }
+.rail-item.hidden { display: none; }
 .rail-item svg { width: 40px; height: 40px; fill: currentColor; flex: none; }
 .rail-item span { font-size: 28px; font-weight: 600; margin-left: 22px; opacity: 0; transition: opacity .15s; }
 .rail.open .rail-item span { opacity: 1; }
