@@ -20,7 +20,9 @@
   };
   // api(path) GET · api(path, body) POST · api(path, body, 'PUT')
   U.api = function (path, body, method) {
-    var opts = { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', 'X-Cinema-Pin': U.pin } };
+    var h = { 'Content-Type': 'application/json', 'X-Cinema-Pin': U.pin };
+    var jt = window.Jellyfin && window.Jellyfin.token(); if (jt) h['X-Jellyfin-Token'] = jt;   // identifies the profile
+    var opts = { method: method || (body ? 'POST' : 'GET'), headers: h };
     if (body) opts.body = JSON.stringify(body);
     return fetch(U.API + path, opts).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) {

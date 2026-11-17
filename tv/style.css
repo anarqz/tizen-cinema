@@ -301,6 +301,9 @@ html.playing #backdrop, html.playing body > .scrim, html.playing #rail, html.pla
 .pl-btn.icon { min-width: 40px; text-align: center; }
 .pl-btn.focus { background: #fff; color: #0b0b0f; }
 .pl-prev { position: absolute; bottom: 200px; text-align: center; }
+.pl-ends { position: absolute; right: 90px; bottom: 192px; font-size: 22px; font-weight: 600; color: rgba(255,255,255,.85); transition: opacity .15s ease; }
+.player.scrubbing .pl-ends { opacity: 0; }
+.player.ui-open .pl-skip, .player.ui-open .pl-next { bottom: 250px; }
 .pl-thumb { border-radius: 8px; background: #111 no-repeat; box-shadow: 0 0 0 3px #fff, 0 10px 30px rgba(0,0,0,.6); margin: 0 auto 10px; }
 .pl-ptime { display: inline-block; font-size: 24px; font-weight: 700; padding: 4px 14px; border-radius: 6px; background: rgba(0,0,0,.7); }
 
@@ -406,6 +409,8 @@ html.playing #backdrop, html.playing body > .scrim, html.playing #rail, html.pla
 .profile.focus .pf-avatar { transform: scale(1.08); box-shadow: 0 0 0 6px #fff; }
 .pf-name { font-size: 28px; font-weight: 600; color: rgba(255,255,255,.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .profile.focus .pf-name { color: #fff; }
+.pf-tag { margin-top: 8px; font-size: 22px; color: rgba(255,255,255,.6); }
+.pf-tag.kids { display: inline-block; padding: 2px 12px; border-radius: 12px; background: #f5b82e; color: #1a1300; font-weight: 700; }
 .pf-dot { position: absolute; top: 8px; right: 20px; width: 18px; height: 18px; border-radius: 9px; background: #2fbf71; box-shadow: 0 0 0 3px #0b0b0f; }
 .gate .qc-code { font-size: 140px; font-weight: 900; letter-spacing: 28px; color: var(--accent); margin: 10px 0 30px; }
 

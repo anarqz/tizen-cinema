@@ -29,13 +29,15 @@ Cinema combines what's trending (Trakt, TMDB, IMDb ratings) with your own librar
 - **Built-in player** (Samsung AVPlay, so MKV/HEVC/HDR play natively) streaming from Jellyfin:
   - direct play with automatic server-side transcoding fallback;
   - resume, watched state and "Continue watching" synced with Jellyfin;
+  - an "Ends at" clock above the progress bar;
   - audio and subtitle track selection;
   - **subtitle styles**: size, color, position, shadow, *black box* or *black band* (hides subtitles burned into the video);
   - search and download subtitles from Bazarr's providers, re-sync them with the audio (Bazarr/ffsubsync), or nudge the timing ±0.25 s;
   - skip intro / recap, next-episode countdown and seek thumbnails (when Jellyfin has media segments and trickplay).
 - **Downloads**: live Deluge progress, the Sonarr/Radarr queue, **Sync movies / Sync shows / Sync all** buttons (import finished downloads, then scan only that Jellyfin library, or everything), plus **Sync show**, **Sync season** and **Sync movie** (re-reads that file, e.g. after new subtitles or audio tracks) on their pages and a *Needs attention* list with one-press fixes for stuck imports.
 - **Coming up**: episodes and movies releasing in the next two weeks.
-- **Profiles** from your Jellyfin users (Quick Connect or password), with your avatar in the menu.
+- **Profiles** from your Jellyfin users (Quick Connect or password), with your avatar in the menu. Each profile can have its own 4-digit PIN, asked when entering it.
+- **Kids profiles**: no PIN; movies rated above 13 (by your region's rating, e.g. BR 14/16/18 or US R/NC-17) need an adult profile's PIN to play.
 - **Settings in the app** with live connection status for every service — or edit them from a phone or computer at `http://<server>:3817/settings`.
 - **English and Português (Brasil)** interface; metadata language and region are configurable.
 
@@ -108,6 +110,7 @@ The TV app's own interface language (English / Português) is chosen in **Settin
 - The Cinema server is meant for your **home network**. It has no user accounts of its own; anyone who can reach it can browse and trigger downloads. Don't expose it to the internet. Use the settings PIN to protect configuration changes.
 - API keys are stored on the server only (`data/config.json`, mode 600) and are never returned in full by the API.
 - Jellyfin access tokens are stored on the TV only, one per profile.
+- Profile PINs and the kids flag are set on the TV under **Settings › Profile** while signed in to that profile, and kept (PINs hashed) in `data/profiles.json`. The server identifies the profile by its Jellyfin token. Changing or clearing a PIN needs the current one; turning off *kids* needs an adult PIN.
 
 ## Development
 

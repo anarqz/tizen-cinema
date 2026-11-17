@@ -7,7 +7,7 @@ const path = require('path');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const FILE = path.join(DATA_DIR, 'config.json');
 
-// section -> field -> { env: [names...], secret?: bool, def?: value }
+// section -> field -> { env: [names...], secret?: bool, noHint?: bool (PINs: not even the last digits), def?: value }
 const SCHEMA = {
   jellyfin: { url: { env: ['JELLYFIN_URL'] } },
   sonarr: {
@@ -28,7 +28,7 @@ const SCHEMA = {
     metadataLanguage: { env: ['METADATA_LANGUAGE', 'LANG_META'], def: 'en-US' },
     region: { env: ['REGION'], def: 'US' },
   },
-  security: { pin: { env: ['SETTINGS_PIN'], secret: true } },
+  security: { pin: { env: ['SETTINGS_PIN'], secret: true, noHint: true } },
 };
 
 function fromEnv() {
@@ -70,7 +70,7 @@ function masked() {
     out[sec] = {};
     for (const [f, spec] of Object.entries(fields)) {
       const v = c[sec][f];
-      out[sec][f] = spec.secret ? { secret: true, set: !!v, hint: v ? '…' + v.slice(-4) : '' } : v;
+      out[sec][f] = spec.secret ? { secret: true, set: !!v, hint: v && !spec.noHint ? '…' + v.slice(-4) : '' } : v;
     }
   }
   return out;

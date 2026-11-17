@@ -153,6 +153,7 @@
         '<div class="pl-bottom">' +
           '<div id="plLinks" class="pl-links"></div>' +
           '<div id="plPrev" class="pl-prev hidden"><div id="plThumb" class="pl-thumb"></div><div id="plPTime" class="pl-ptime"></div></div>' +
+          '<div id="plEnds" class="pl-ends"></div>' +
           '<div id="plBar" class="pl-bar"><div id="plFill" class="pl-fill"></div><div id="plKnob" class="pl-knob"></div></div>' +
           '<div class="pl-times"><span id="plCur">0:00</span><span id="plRem"></span></div>' +
           '<div id="plBtns" class="pl-btns"></div>' +
@@ -165,6 +166,9 @@
   // ctx: { itemId, title, subtitle, logo, type ('show'|'movie'), tmdb, season, episode, resume (bool: start at saved position) }
   P.open = function (c, onExit) {
     ctx = c; P.onExit = onExit || P.onExit;
+    clearTimeout(ui.hideTimer);
+    ui = { visible: false, zone: 'bar', btn: 0, hideTimer: null, panel: null, col: 0, row: [0, 0, 0], styleRow: 0, searchRow: 0 };
+    scrub = null; skipShownFor = null;
     P.active = true; document.documentElement.classList.add('playing');
     var r = root(); r.innerHTML = rootHtml(); r.classList.remove('hidden');
     applySubStyle(); spin(true);
@@ -298,11 +302,11 @@
     }).catch(function (e) { U.toast(t('pl.subFail', { msg: e.message }), 5000); });
   }
 
-  function renderSubs(t) {
+  function renderSubs(ms) {
     var el = $('plSub'); if (!el) return;
     if (ui.panel === 'style') { el.innerHTML = '<span>' + t('pl.stylePreview') + '</span>'; return; }
     var ev = subs.events; if (!ev.length) { if (el.innerHTML) el.innerHTML = ''; return; }
-    var now = t - subs.offset, out = [];
+    var now = ms - subs.offset, out = [];
     // events are sorted by start; scan a small window around the last position
     var i = subs.ptr;
     while (i > 0 && ev[i - 1].end > now) i--;
@@ -316,13 +320,13 @@
   // ── ticking: progress, subtitles, skip intro, next episode ─────────────────
   function tick() {
     if (!engine) return;
-    var t = engine.time();
+    var ms = engine.time();
     if (!dur) dur = engine.duration();
-    renderSubs(t);
-    if (ui.visible && scrub == null) drawProgress(t);
+    renderSubs(ms);
+    if (ui.visible && scrub == null) drawProgress(ms);
     // skip intro / recap
     var seg = segments.filter(function (s) {
-      return (s.Type === 'Intro' || s.Type === 'Recap') && t >= s.StartTicks / 10000 && t < s.EndTicks / 10000 - 1500;
+      return (s.Type === 'Intro' || s.Type === 'Recap') && ms >= s.StartTicks / 10000 && ms < s.EndTicks / 10000 - 1500;
     })[0];
     var skipEl = $('plSkip');
     if (seg && !skipDismissed[seg.Id || seg.StartTicks]) {
@@ -336,7 +340,7 @@
     if (nextEp && !nextState && dur > 0) {
       var outro = segments.filter(function (s) { return s.Type === 'Outro'; })[0];
       var at = outro ? outro.StartTicks / 10000 : dur - 40000;
-      if (t >= at && t < dur - 3000) showNextCard();
+      if (ms >= at && ms < dur - 3000) showNextCard();
     }
   }
 
@@ -458,11 +462,18 @@
     if (ui.zone === 'links') { var l = root().querySelector('.pl-link[data-l="' + ui.link + '"]'); if (l) l.classList.add('focus'); }
     if (ui.zone === 'buttons') { var b = root().querySelector('.pl-btn[data-b="' + ui.btn + '"]'); if (b) b.classList.add('focus'); }
   }
-  function drawProgress(t) {
+  function drawProgress(ms) {
     if (!dur) return;
-    var pct = Math.min(100, Math.max(0, 100 * t / dur));
+    var pct = Math.min(100, Math.max(0, 100 * ms / dur));
     $('plFill').style.width = pct + '%'; $('plKnob').style.left = pct + '%';
-    $('plCur').textContent = U.clock(t); $('plRem').textContent = '-' + U.clock(dur - t);
+    $('plCur').textContent = U.clock(ms); $('plRem').textContent = '-' + U.clock(dur - ms);
+    $('plEnds').textContent = t('pl.endsAt', { t: timeOfDay(new Date(Date.now() + Math.max(0, dur - ms))) });
+  }
+  // Wall-clock time: 21:45 (pt-BR) / 9:45 PM (en-US). Done by hand: the TV's engine has no full Intl data.
+  function timeOfDay(d) {
+    var h = d.getHours(), m = d.getMinutes(), mm = (m < 10 ? '0' : '') + m;
+    if (I18n.lang() === 'en-US') return (h % 12 || 12) + ':' + mm + ' ' + (h < 12 ? 'AM' : 'PM');
+    return (h < 10 ? '0' : '') + h + ':' + mm;
   }
 
   function trickplayFor(ms) {
@@ -486,15 +497,23 @@
     showUi(); drawProgress(scrub);
     var prev = $('plPrev'), tp = trickplayFor(scrub);
     prev.classList.remove('hidden');
-    var pct = 100 * scrub / dur; prev.style.left = 'calc(' + pct + '% - ' + (tp ? tp.w / 2 : 80) + 'px)';
     $('plPTime').textContent = U.clock(scrub);
     var th = $('plThumb');
     if (tp) {
       th.style.display = 'block'; th.style.width = tp.w + 'px'; th.style.height = tp.h + 'px';
       th.style.backgroundImage = 'url("' + tp.url + '")'; th.style.backgroundPosition = (-tp.x) + 'px ' + (-tp.y) + 'px';
     } else th.style.display = 'none';
+    placePreview(scrub);
     clearTimeout(scrubTimer);
     scrubTimer = setTimeout(commitScrub, 800);
+  }
+  // Centre the preview (thumbnail + time) over the knob, measured in pixels so the bar's inset and
+  // the bubble's own width don't matter; keep it on screen at both ends.
+  function placePreview(ms) {
+    var prev = $('plPrev'), bar = $('plBar'); if (!prev || !bar || !dur) return;
+    var x = bar.offsetLeft + bar.offsetWidth * Math.min(1, Math.max(0, ms / dur));
+    var w = prev.offsetWidth, max = prev.parentNode.offsetWidth - w - 20;
+    prev.style.left = Math.round(Math.max(20, Math.min(max, x - w / 2))) + 'px';
   }
   function commitScrub() {
     clearTimeout(scrubTimer);

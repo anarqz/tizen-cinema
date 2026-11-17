@@ -35,6 +35,8 @@
   }
   function uid() { var s = session(); if (!s) throw new Error('Not signed in to Jellyfin'); return s.userId; }
   function token() { var s = session(); return s ? s.token : ''; }
+  // Token in a URL (video, subtitles, trickplay): ApiKey for Jellyfin 10.11+ (legacy api_key is off by default there), api_key for older servers.
+  function keyParam() { var k = encodeURIComponent(token()); return 'ApiKey=' + k + '&api_key=' + k; }
 
   var JF = window.Jellyfin = { deviceId: deviceId, session: session, token: token };
 
@@ -207,7 +209,7 @@
       var direct = ms.SupportsDirectPlay && !opts.forceTranscode;
       var url = direct
         ? SERVER + '/Videos/' + itemId + '/stream.' + (ms.Container || 'mkv').split(',')[0] + '?static=true&MediaSourceId=' + ms.Id +
-          '&DeviceId=' + deviceId + '&PlaySessionId=' + info.PlaySessionId + '&api_key=' + token() + (ms.ETag ? '&Tag=' + ms.ETag : '')
+          '&DeviceId=' + deviceId + '&PlaySessionId=' + info.PlaySessionId + '&' + keyParam() + (ms.ETag ? '&Tag=' + ms.ETag : '')
         : SERVER + ms.TranscodingUrl;
       return { url: url, method: direct ? 'DirectPlay' : 'Transcode', mediaSource: ms, playSessionId: info.PlaySessionId,
                streams: ms.MediaStreams || [], defaultAudio: ms.DefaultAudioStreamIndex, defaultSubtitle: ms.DefaultSubtitleStreamIndex };
@@ -216,7 +218,7 @@
 
   // Text subtitle events as JSON (Jellyfin converts SRT/ASS/embedded text tracks).
   JF.subtitleEvents = function (itemId, mediaSourceId, index) {
-    return fetch(SERVER + '/Videos/' + itemId + '/' + mediaSourceId + '/Subtitles/' + index + '/0/Stream.js?api_key=' + token())
+    return fetch(SERVER + '/Videos/' + itemId + '/' + mediaSourceId + '/Subtitles/' + index + '/0/Stream.js?' + keyParam())
       .then(function (r) { if (!r.ok) throw new Error('subtitle ' + r.status); return r.json(); })
       .then(function (j) {
         return (j.TrackEvents || []).map(function (e) {
@@ -234,6 +236,6 @@
   };
   JF.ticks = ticks;
   JF.trickplayTile = function (itemId, width, index, mediaSourceId) {
-    return SERVER + '/Videos/' + itemId + '/Trickplay/' + width + '/' + index + '.jpg?api_key=' + token() + '&MediaSourceId=' + mediaSourceId;
+    return SERVER + '/Videos/' + itemId + '/Trickplay/' + width + '/' + index + '.jpg?' + keyParam() + '&MediaSourceId=' + mediaSourceId;
   };
 })();

@@ -109,6 +109,23 @@
   }
 
   // ── profiles (Jellyfin users) ────────────────────────────────────────────────
+  // Profile PINs live on the Cinema server; unlockedId is the profile whose PIN was entered (or that has none) this run.
+  var profilesInfo = {}, unlockedId = null;
+  function loadProfilesInfo() {
+    return api('/api/profiles').then(function (p) { profilesInfo = p || {}; return profilesInfo; }).catch(function () { return profilesInfo; });
+  }
+  function isLocked(id) { return !!(id && profilesInfo[id] && profilesInfo[id].locked); }
+  function pinError(e) {
+    toast(e.code === 'pin_wrong' ? t('parental.wrong') : e.code === 'pin_wait' ? t('parental.wait') : e.code === 'pin_format' ? t('parental.format') : e.message, 5000);
+  }
+  // Ask for a locked profile's PIN (no-op when it has none or was already unlocked this run).
+  function unlockProfile(id, name, then) {
+    if (!isLocked(id) || unlockedId === id) { unlockedId = id; return then(); }
+    ask({ title: t('pf.enter', { name: name }), numeric: true, secret: true, onDone: function (pin) {
+      api('/api/profile/' + encodeURIComponent(id) + '/unlock', { pin: pin }).then(function () { unlockedId = id; then(); }).catch(pinError);
+    } });
+  }
+
   function Profiles(onDone, closable) {
     return {
       users: null, i: 0,
@@ -116,8 +133,18 @@
         this.el = el; var self = this;
         if (this.users) return this.draw();
         el.innerHTML = '<div class="gate"><div class="ring"></div></div>';
-        JF.publicUsers().then(function (us) {
-          self.users = us.concat([{ Id: null, Name: t('profile.other') }]);
+        // Jellyfin users hidden from the login screen still show up once signed in on this TV or known to the Cinema server.
+        Promise.all([JF.publicUsers().catch(function () { return []; }), loadProfilesInfo()]).then(function (r) {
+          var list = r[0].slice(), seen = {}, known = JF.knownSessions();
+          list.forEach(function (u) { seen[u.Id] = true; });
+          Object.keys(known).forEach(function (id) {
+            if (!seen[id]) { seen[id] = true; list.push({ Id: id, Name: known[id].userName, PrimaryImageTag: known[id].imageTag }); }
+          });
+          Object.keys(profilesInfo).forEach(function (id) {
+            if (!seen[id]) { seen[id] = true; list.push({ Id: id, Name: profilesInfo[id].name }); }
+          });
+          list.sort(function (a, b) { return a.Name.localeCompare(b.Name); });
+          self.users = list.concat([{ Id: null, Name: t('profile.other') }]);
           var cur = JF.current(); if (cur) self.users.forEach(function (u, n) { if (u.Id === cur.userId) self.i = n; });
           if (stack[stack.length - 1] === self) self.draw();
         }).catch(function (e) { el.innerHTML = '<div class="gate"><div class="gate-msg">' + esc(t('common.error', { msg: e.message })) + '</div></div>'; });
@@ -126,9 +153,10 @@
         var self = this, known = JF.knownSessions();
         this.el.innerHTML = '<div class="gate"><div class="gate-t">' + t('profile.who') + '</div><div class="profiles">' +
           this.users.map(function (u, n) {
-            var img = u.Id ? JF.userImage(u.Id, u.PrimaryImageTag, 300) : null;
+            var img = u.Id ? JF.userImage(u.Id, u.PrimaryImageTag, 300) : null, info = u.Id && profilesInfo[u.Id];
             return '<div class="profile' + (n === self.i ? ' focus' : '') + '"><div class="pf-avatar"' + (img ? ' data-bg="' + esc(img) + '"' : '') + '>' +
               (img ? '' : (u.Id ? esc(u.Name.charAt(0).toUpperCase()) : '+')) + '</div><div class="pf-name">' + esc(u.Name) + '</div>' +
+              (info && info.locked ? '<div class="pf-tag">🔒</div>' : info && info.kids ? '<div class="pf-tag kids">' + esc(t('pf.kidsBadge')) + '</div>' : '') +
               (u.Id && known[u.Id] ? '<div class="pf-dot"></div>' : '') + '</div>';
           }).join('') + '</div></div>';
       },
@@ -141,12 +169,23 @@
         this.draw(); return true;
       },
       pick: function (u) {
-        var finish = function () { popOverlay(); onSignedIn(); if (onDone) onDone(); };
-        if (u.Id && JF.use(u.Id)) return finish();
-        if (u.Id && u.HasPassword === false) {
-          return JF.signInPassword(u.Name, '').then(finish).catch(function () { pushOverlay(SignIn(u, finish)); });
-        }
-        pushOverlay(SignIn(u.Id ? u : null, finish));
+        var self = this;
+        var finish = function () { if (stack.indexOf(self) >= 0) { while (stack[stack.length - 1] !== self) popOverlay(); popOverlay(); } onSignedIn(); if (onDone) onDone(); };
+        // after signing in to a profile not known yet (e.g. "Other user"), it may still turn out to have a PIN
+        var signedIn = function () {
+          var s = JF.current();
+          loadProfilesInfo().then(function () {
+            if (!isLocked(s.userId)) { unlockedId = s.userId; return finish(); }
+            unlockedId = null;
+            unlockProfile(s.userId, s.userName, finish);
+          });
+        };
+        if (!u.Id) return pushOverlay(SignIn(null, signedIn));
+        unlockProfile(u.Id, u.Name, function () {
+          if (JF.use(u.Id)) return finish();
+          if (u.HasPassword === false) return JF.signInPassword(u.Name, '').then(finish).catch(function () { pushOverlay(SignIn(u, finish)); });
+          pushOverlay(SignIn(u, finish));
+        });
       }
     };
   }
@@ -197,11 +236,35 @@
   }
   // ctx for Player.open: { itemId, title, subtitle, logo, backdrop, type, tmdb, season, episode, resume }
   function play(ctx) {
-    Player.open(ctx, function () {
-      if (stack.length) { var top = stack[stack.length - 1]; if (top.refresh) top.refresh(); else top.mount($('overlay')); }
-      Discover.loadResume();
+    parentalGate(ctx, function () {
+      Player.open(ctx, afterPlayer);
     });
   }
+  // Back from the player: the TV may have scrolled or moved focus while the video ran; put the
+  // page back exactly as the app draws it and redraw the screen underneath.
+  function afterPlayer() {
+    resetScroll();
+    if (stack.length) { var top = stack[stack.length - 1]; if (top.refresh) top.refresh(); else top.mount($('overlay')); }
+    else if (current && current.focus) current.focus();
+    Discover.loadResume();
+  }
+  function resetScroll() {
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    ['overlay', 'screen'].forEach(function (id) { var el = $(id); if (el) { el.scrollTop = 0; el.scrollLeft = 0; } });
+    document.body.scrollTop = 0; document.documentElement.scrollTop = 0; window.scrollTo(0, 0);
+  }
+  // Parental lock (Settings › Security): movies rated above 13 ask for the 4-digit PIN.
+  function parentalGate(ctx, go) {
+    if (ctx.type !== 'movie' || ctx.stream || !JF.signedIn()) return go();
+    api('/api/parental/check', { type: ctx.type, tmdb: ctx.tmdb, rating: ctx.rating || null }).then(function (r) {
+      if (!r.locked) return go();
+      if (r.noAdult) return toast(t('parental.noAdult', { c: r.certification }), 7000);
+      ask({ title: t('parental.ask', { c: r.certification }), hint: t('parental.hint'), numeric: true, secret: true, onDone: function (pin) {
+        api('/api/parental/unlock', { pin: pin }).then(go).catch(pinError);
+      } });
+    }).catch(function (e) { toast(t('parental.checkFail', { msg: e.message }), 6000); });   // fail closed
+  }
+
   // From the player: series / season / movie page, or a cast member / related title on top of it.
   Player.onNavigate = function (kind, c, target) {
     while (stack.length) { var o = stack.pop(); if (o.unmount) o.unmount(); }
@@ -295,7 +358,7 @@
               type: isEp ? 'show' : 'movie', tmdb: Number(pid.Tmdb || pid.tmdb) || null, title: isEp ? it.SeriesName : it.Name,
               logo: it.ParentLogoItemId ? JF.image(it.ParentLogoItemId, 'Logo', 400) : (it.ImageTags && it.ImageTags.Logo ? JF.image(it.Id, 'Logo', 400) : null),
               thumb: JF.image(it.Id, isEp ? 'Primary' : 'Backdrop', 640), backdrop: JF.image(isEp ? it.SeriesId : it.Id, 'Backdrop', 1280),
-              overview: it.Overview, year: it.ProductionYear, jellyfinId: it.Id,
+              overview: it.Overview, year: it.ProductionYear, jellyfinId: it.Id, rating: it.OfficialRating || null,
               progress: Math.round((it.UserData && it.UserData.PlayedPercentage) || 0),
               season: it.ParentIndexNumber, episode: it.IndexNumber,
               subtitle: isEp ? t('ep.code', { s: it.ParentIndexNumber, e: it.IndexNumber }) + ' · ' + it.Name : null
@@ -355,7 +418,7 @@
       else if (k === K.ENTER) {
         var it = this.item();
         if (it && it.jellyfinId) play({ itemId: it.jellyfinId, title: it.title, logo: it.logo, backdrop: it.backdrop, type: it.type, tmdb: it.tmdb,
-          season: it.season, episode: it.episode, subtitle: it.subtitle, resume: true });
+          season: it.season, episode: it.episode, subtitle: it.subtitle, rating: it.rating, resume: true });
         else openDetail(it);
         return true;
       }
@@ -988,6 +1051,7 @@
     },
     load: function () {
       var self = this;
+      this.loadMe();
       api('/api/settings').then(function (r) {
         self.s = r.settings; self.draw(); self.test();
         api('/api/settings/options').then(function (o) { self.options = o; }).catch(function () {});
@@ -998,6 +1062,12 @@
         self.el.innerHTML = '<div class="page-title">' + t('set.title') + '</div><div class="spinner">' + esc(t('common.error', { msg: e.message })) + '</div>';
       });
     },
+    me: null,
+    loadMe: function () {
+      var self = this; this.me = null;
+      if (!JF.signedIn()) return;
+      api('/api/profile/me').then(function (m) { self.me = m; if (current === self && !overlayOpen()) self.draw(); }).catch(function () {});
+    },
     test: function () {
       var self = this;
       api('/api/settings/status').then(function (r) { self.status = r.services; if (current === self && !overlayOpen()) self.draw(); }).catch(function () {});
@@ -1007,13 +1077,15 @@
         return [{ id: 'lang', label: t('set.language'), value: (I18n.langs.filter(function (l) { return l[0] === I18n.lang(); })[0] || [])[1] },
                 { id: 'server', label: t('set.server'), value: U.API },
                 { id: 'profile', label: t('nav.profile'), value: JF.current() ? JF.current().userName : '—' },
+                { id: 'pfPin', label: t('pf.pin'), value: !this.me ? '—' : this.me.kids ? t('pf.kidsNoPin') : this.me.locked ? t('set.secretOn') : t('set.secretEmpty') },
+                { id: 'pfKids', label: t('pf.kids'), value: !this.me ? '—' : this.me.kids ? t('pf.yes') : t('pf.no') },
                 { id: 'signout', label: t('profile.signout'), value: '' },
                 { id: 'about', label: t('set.about'), value: t('set.version', { v: publicCfg ? publicCfg.version : '' }) }];
       }
       var f = this.s[sec];
       return Object.keys(f).map(function (k) {
         var v = f[k];
-        var shown = v && typeof v === 'object' && v.secret ? (v.set ? t('set.secretSet', { h: v.hint }) : t('set.secretEmpty'))
+        var shown = v && typeof v === 'object' && v.secret ? (v.set ? (v.hint ? t('set.secretSet', { h: v.hint }) : t('set.secretOn')) : t('set.secretEmpty'))
           : (v || (k === 'qualityProfile' ? t('set.auto') : t('set.empty')));
         return { id: k, label: t('field.' + k), value: shown, secret: !!(v && v.secret), raw: v };
       });
@@ -1036,13 +1108,45 @@
         '<div class="set-wrap"><div class="set-left">' + left + '</div><div class="set-right">' + right + '</div></div>';
     },
     focus: function () { this.draw(); },
+    // Profile PIN / kids flag of the signed-in profile. Changing a PIN asks the current one; leaving kids asks an adult PIN.
+    editProfile: function (id) {
+      var self = this, me = this.me, name = JF.current() ? JF.current().userName : '';
+      if (!me) return;
+      var send = function (patch, msg) {
+        api('/api/profile/me', patch, 'PUT').then(function (m) { self.me = m; toast(msg(m), 4000); loadProfilesInfo(); self.draw(); }).catch(pinError);
+      };
+      var withCurrent = function (then) {
+        if (!me.locked) return then('');
+        ask({ title: t('pf.current', { name: name }), numeric: true, secret: true, onDone: then });
+      };
+      if (id === 'pfPin') {
+        if (me.kids) return toast(t('pf.kidsNoPin'), 4000);
+        return withCurrent(function (cur) {
+          ask({ title: t('pf.new', { name: name }), hint: t('pf.newHint'), numeric: true, secret: true, onDone: function (pin) {
+            if (pin && !/^\d{4}$/.test(pin)) return toast(t('parental.format'), 4000);
+            send({ pin: pin, currentPin: cur }, function (m) { if (m.locked) unlockedId = m.id; return t(m.locked ? 'pf.pinSet' : 'pf.pinCleared'); });
+          } });
+        });
+      }
+      if (!me.kids) return withCurrent(function (cur) { send({ kids: true, currentPin: cur }, function () { return t('pf.kidsOn'); }); });
+      if (!me.adultsLocked) return send({ kids: false }, function () { return t('pf.kidsOff'); });
+      ask({ title: t('pf.adult'), hint: t('pf.adultHint'), numeric: true, secret: true, onDone: function (pin) {
+        send({ kids: false, adultPin: pin }, function () { return t('pf.kidsOff'); });
+      } });
+    },
     save: function (sec, field, value) {
       var self = this, patch = {}; patch[sec] = {}; patch[sec][field] = value;
       api('/api/settings', patch, 'PUT').then(function (r) {
         self.s = r.settings; toast(t('set.saved'), 2500); self.draw(); self.test();
-        if (sec === 'jellyfin' || sec === 'prefs') refreshPublic();
+        if (sec === 'jellyfin' || sec === 'prefs' || sec === 'security') refreshPublic();
         if (sec === 'prefs' || sec === 'tmdb' || sec === 'trakt') Discover.refreshStatus();
-      }).catch(function (e) { toast(e.message, 6000); });
+      }).catch(function (e) {
+        if (e.code === 'pin_required') {
+          return ask({ title: t('set.pin'), numeric: true, secret: true,
+                       onDone: function (pin) { U.pin = pin; self.save(sec, field, value); } });
+        }
+        toast(e.message, 6000);
+      });
     },
     edit: function (f) {
       var self = this, sec = SECTIONS[this.sec];
@@ -1052,8 +1156,9 @@
           I18n.set(I18n.langs[(i + 1) % I18n.langs.length][0]); paintRailLabels(); Discover.refreshStatus(); return this.draw();
         }
         if (f.id === 'server') return ask({ title: t('set.server'), value: U.API, onDone: function (v) { U.setServer(/^https?:\/\//.test(v) ? v : 'http://' + v); boot(); } });
-        if (f.id === 'profile') return pushOverlay(Profiles(function () { self.draw(); }, true));
-        if (f.id === 'signout') { JF.signOut(); paintAvatar(); return pushOverlay(Profiles(function () { self.draw(); }, false)); }
+        if (f.id === 'profile') return pushOverlay(Profiles(function () { self.loadMe(); self.draw(); }, true));
+        if (f.id === 'pfPin' || f.id === 'pfKids') return this.editProfile(f.id);
+        if (f.id === 'signout') { JF.signOut(); unlockedId = null; this.me = null; paintAvatar(); return pushOverlay(Profiles(function () { self.loadMe(); self.draw(); }, false)); }
         return;
       }
       var key = sec + '.' + f.id;
@@ -1066,7 +1171,8 @@
         return this.save(sec, f.id, opts[(opts.indexOf(f.raw || '') + 1) % opts.length]);
       }
       ask({ title: t('sec.' + sec) + ' · ' + f.label, value: f.secret ? '' : (f.raw || (f.id === 'url' ? 'http://' : '')), secret: f.secret,
-            numeric: f.id === 'pin', onDone: function (v) { self.save(sec, f.id, v); } });
+            numeric: f.id === 'pin',
+            onDone: function (v) { self.save(sec, f.id, v); } });
     },
     key: function (k) {
       if (!this.s) return k !== K.LEFT;
@@ -1125,12 +1231,13 @@
       },
       unmount: function () { clearInterval(timer); },
       update: function (st) {
+        if (stack[stack.length - 1] !== this) return;   // already left (or already playing)
         this.st = st;
         if (st.state === 'ready') {
           clearInterval(timer); popOverlay();
           Player.open({ stream: { url: U.API + st.url, subs: st.subs || [], subsBase: '/api/trailer/' + id + '/subs/' },
                         title: d.title, logo: d.logo, backdrop: d.backdrop, type: d.type, tmdb: d.tmdb,
-                        subtitle: d.trailerName || t('title.trailer') }, null);
+                        subtitle: d.trailerName || t('title.trailer') }, afterPlayer);
           return;
         }
         if (st.state === 'error') clearInterval(timer);
@@ -1310,7 +1417,8 @@
           var it = this.jf.item, isEp = it.Type === 'Episode';
           play({ itemId: it.Id, title: d.title, logo: d.logo, backdrop: d.backdrop, type: d.type, tmdb: d.tmdb,
                  season: isEp ? it.ParentIndexNumber : null, episode: isEp ? it.IndexNumber : null,
-                 subtitle: isEp ? t('ep.code', { s: it.ParentIndexNumber, e: it.IndexNumber }) + ' · ' + it.Name : null, resume: true });
+                 subtitle: isEp ? t('ep.code', { s: it.ParentIndexNumber, e: it.IndexNumber }) + ' · ' + it.Name : null,
+                 rating: d.certification || it.OfficialRating || null, resume: true });
         } else if (b.id === 'signin') withJellyfin(function () { self.loadJellyfin(); });
         else if (b.id === 'trailer') pushOverlay(Trailer(d));
         else if (b.id === 'add' && !this.busy) {
@@ -1621,6 +1729,7 @@
   document.addEventListener('keydown', function (e) {
     var k = e.keyCode;
     if (Player.active) { e.preventDefault(); Player.key(k); return; }
+    if (k === K.UP || k === K.DOWN || k === K.LEFT || k === K.RIGHT) e.preventDefault();
     if (k === K.BACK || k === K.ESC) {
       e.preventDefault();
       if (overlayOpen()) { var top = stack[stack.length - 1]; if (top.back && top.back()) return; return popOverlay(); }
@@ -1656,7 +1765,12 @@
       BROWSES.forEach(function (b) { b.rows = null; b.resume = null; });
       if (!cfg.jellyfinUrl || !cfg.ready) { toast(t('setup.noJellyfin'), 8000); return showTab(ORDER.indexOf('settings')); }
       showTab(1);
-      if (!JF.signedIn()) pushOverlay(Profiles(null, false));
+      if (!JF.signedIn()) return pushOverlay(Profiles(null, false));
+      var cur = JF.current();
+      loadProfilesInfo().then(function () {
+        if (isLocked(cur.userId) && unlockedId !== cur.userId) pushOverlay(Profiles(null, false));
+        else unlockedId = cur.userId;
+      });
     }).catch(function () { pushOverlay(Setup(boot)); });
   }
 

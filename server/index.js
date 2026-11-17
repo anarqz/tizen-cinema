@@ -340,19 +340,20 @@ async function search(q) {
 }
 
 // ── title page ──────────────────────────────────────────────────────────────
+function certificationOf(type, d) {
+  if (type === 'show') {
+    const c = ((d.content_ratings && d.content_ratings.results) || []).find((r) => r.iso_3166_1 === region());
+    return c ? c.rating || null : null;
+  }
+  const c = ((d.release_dates && d.release_dates.results) || []).find((r) => r.iso_3166_1 === region());
+  return c ? (c.release_dates || []).map((x) => x.certification).find(Boolean) || null : null;
+}
 async function item(type, tmdbId) {
   const d = await tmdbDetails(type, tmdbId);
   const card = (await withStatus([await cardFromTmdb(type, tmdbId)]))[0];
   const vids = (d.videos && d.videos.results || []).filter((v) => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser'));
   const trailer = vids.find((v) => v.type === 'Trailer' && v.iso_639_1 === lang2()) || vids.find((v) => v.type === 'Trailer') || vids[0];
-  let certification = null;
-  if (type === 'show') {
-    const c = ((d.content_ratings && d.content_ratings.results) || []).find((r) => r.iso_3166_1 === region());
-    certification = c ? c.rating : null;
-  } else {
-    const c = ((d.release_dates && d.release_dates.results) || []).find((r) => r.iso_3166_1 === region());
-    certification = c ? (c.release_dates || []).map((x) => x.certification).find(Boolean) || null : null;
-  }
+  const certification = certificationOf(type, d);
   const out = {
     ...card,
     tagline: d.tagline || null,
@@ -894,10 +895,111 @@ async function trailerOnTv(req, { id, tvIp }) {
   return { ok: true };
 }
 
+// ── age ratings ─────────────────────────────────────────────────────────────
+const PARENTAL_MAX_AGE = 13;
+const RATING_AGES = { G: 0, PG: 10, 'PG-13': 13, R: 17, 'NC-17': 18, 'TV-Y': 0, 'TV-Y7': 7, 'TV-G': 0, 'TV-PG': 10, 'TV-14': 14, 'TV-MA': 17,
+  L: 0, AL: 0, ER: 0, U: 0, A: 18, X: 18, AA: 14 };
+// Minimum age for a rating string from TMDB ("16", "PG-13") or Jellyfin ("BR-16", "TV-MA"); null when unknown.
+function ratingAge(r) {
+  if (!r) return null;
+  const s = String(r).trim().toUpperCase().replace(/^(?!TV-|PG-|NC-)[A-Z]{2}-/, '');   // "BR-16" -> "16"
+  if (RATING_AGES[s] != null) return RATING_AGES[s];
+  const n = s.match(/(\d{1,2})/);
+  return n ? Number(n[1]) : null;
+}
+// ── profiles: one Cinema record per Jellyfin user (data/profiles.json) ─────
+// { [jellyfinUserId]: { name, pin: 'salt:scrypt', kids } }. Adult profiles can have a 4-digit PIN that is asked
+// when entering the profile; a kids profile has no PIN and needs an adult PIN to play movies rated above 13.
+const crypto = require('crypto');
+const PROFILES_FILE = path.join(config.DATA_DIR, 'profiles.json');
+let profilesDb = (() => { try { return JSON.parse(fs.readFileSync(PROFILES_FILE, 'utf8')); } catch { return {}; } })();
+function saveProfiles() {
+  fs.mkdirSync(config.DATA_DIR, { recursive: true });
+  fs.writeFileSync(PROFILES_FILE, JSON.stringify(profilesDb, null, 2), { mode: 0o600 });
+}
+function hashPin(pin) { const salt = crypto.randomBytes(8).toString('hex'); return salt + ':' + crypto.scryptSync(pin, salt, 32).toString('hex'); }
+function pinMatches(stored, pin) {
+  if (!stored || !pin) return false;
+  const [salt, h] = stored.split(':');
+  const a = Buffer.from(h, 'hex'), b = crypto.scryptSync(String(pin), salt, 32);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+const adultPins = () => Object.values(profilesDb).filter((p) => p.pin && !p.kids).map((p) => p.pin);
+
+// Too many wrong PINs lock that target for a minute (per profile id, or 'adult' for the parental unlock).
+const pinFails = {};
+function tryPin(key, ok) {
+  const f = pinFails[key] || (pinFails[key] = { n: 0, until: 0 });
+  if (Date.now() < f.until) throw new HttpError(429, 'Too many attempts, wait a minute', 'pin_wait');
+  if (!ok()) { if (++f.n >= 5) { f.n = 0; f.until = Date.now() + 60000; } throw new HttpError(403, 'Wrong PIN', 'pin_wrong'); }
+  f.n = 0; f.until = 0;
+}
+
+// The caller's Jellyfin user, proven by its own Jellyfin access token (X-Jellyfin-Token).
+const whoCache = new Map();
+async function whoAmI(req) {
+  const token = req.headers['x-jellyfin-token'];
+  if (!token) throw new HttpError(401, 'Sign in to Jellyfin first', 'no_profile');
+  const hit = whoCache.get(token);
+  if (hit && Date.now() - hit.at < 10 * 60e3) return hit.user;
+  const me = await getJSON(need(C().jellyfin.url, 'Jellyfin URL') + '/Users/Me', { headers: { Authorization: 'MediaBrowser Client="Cinema", Device="Cinema server", DeviceId="cinema-server", Version="' + VERSION + '", Token="' + token.replace(/"/g, '') + '"' }, timeout: 8000 })
+    .catch(() => { throw new HttpError(401, 'Jellyfin session not valid', 'no_profile'); });
+  const user = { id: me.Id, name: me.Name };
+  whoCache.set(token, { at: Date.now(), user });
+  return user;
+}
+const profileView = (p) => ({ name: p.name, locked: !!p.pin, kids: !!p.kids });
+function profilesList() { return Object.fromEntries(Object.entries(profilesDb).map(([id, p]) => [id, profileView(p)])); }
+async function myProfile(req) {
+  const u = await whoAmI(req), p = profilesDb[u.id] || {};
+  return { id: u.id, ...profileView({ ...p, name: u.name }), adultsLocked: adultPins().length > 0 };
+}
+// body: { pin?: '1234' | '' (set/clear), kids?: bool, currentPin?: own PIN (to change/clear it, or to set kids), adultPin?: (to leave kids) }
+async function updateProfile(req, b) {
+  const u = await whoAmI(req), p = { ...(profilesDb[u.id] || {}), name: u.name };
+  if (p.pin && (typeof b.pin === 'string' || b.kids === true)) tryPin(u.id, () => pinMatches(p.pin, b.currentPin));
+  if (typeof b.kids === 'boolean' && b.kids !== !!p.kids) {
+    if (!b.kids && adultPins().length) tryPin('adult', () => adultPins().some((h) => pinMatches(h, b.adultPin)));
+    p.kids = b.kids;
+    if (p.kids) delete p.pin;
+  }
+  if (typeof b.pin === 'string') {
+    const pin = b.pin.trim();
+    if (pin && p.kids) throw new HttpError(400, 'A kids profile has no PIN', 'kids_no_pin');
+    if (pin && !/^\d{4}$/.test(pin)) throw new HttpError(400, 'The PIN must have 4 digits', 'pin_format');
+    if (pin) p.pin = hashPin(pin); else delete p.pin;
+  }
+  profilesDb[u.id] = p; saveProfiles();
+  return myProfile(req);
+}
+function unlockProfile(id, b) {
+  const p = profilesDb[id];
+  if (!p || !p.pin) return { ok: true };
+  tryPin(id, () => pinMatches(p.pin, b && b.pin));
+  return { ok: true };
+}
+
+// ── parental lock: on a kids profile, movies rated above 13 need an adult profile's PIN ─────
+async function parentalCheck(req, b) {
+  const u = await whoAmI(req), p = profilesDb[u.id];
+  if (!p || !p.kids || b.type !== 'movie') return { locked: false };
+  let certification = null;
+  if (b.tmdb && C().tmdb.token) certification = certificationOf('movie', await tmdbDetails('movie', Number(b.tmdb)).catch(() => ({})));
+  if (!certification && b.rating) certification = String(b.rating);
+  const age = ratingAge(certification);
+  return { locked: age != null && age > PARENTAL_MAX_AGE, certification, age, noAdult: !adultPins().length };
+}
+function parentalUnlock(b) {
+  const pins = adultPins();
+  if (!pins.length) throw new HttpError(403, 'No adult profile has a PIN yet', 'no_adult_pin');
+  tryPin('adult', () => pins.some((h) => pinMatches(h, b && b.pin)));
+  return { ok: true };
+}
+
 // ── settings, status, public config ─────────────────────────────────────────
 function checkPin(req) {
-  const pin = C().security.pin;
-  if (pin && req.headers['x-cinema-pin'] !== pin) throw new HttpError(401, 'PIN required', 'pin_required');
+  const sec = C().security;
+  if (sec.pin && req.headers['x-cinema-pin'] !== sec.pin) throw new HttpError(401, 'PIN required', 'pin_required');
 }
 
 async function testService(name) {
@@ -947,13 +1049,19 @@ const routes = [
   ['GET', /^\/health$/, () => ({ ok: true, version: VERSION, cache: store.stats(), prefetch: lastWarm, prefetching: !!warming })],
   ['GET', /^\/api\/public$/, () => publicConfig()],
   ['GET', /^\/api\/settings$/, (m, u, req) => { checkPin(req); return { settings: config.masked(), pinRequired: !!C().security.pin }; }],
-  ['PUT', /^\/api\/settings$/, async (m, u, req) => { checkPin(req); config.update(await readBody(req)); clearCaches(false); delugeCookie = null; warm(false); return { ok: true, settings: config.masked() }; }],
+  ['PUT', /^\/api\/settings$/, async (m, u, req) => { const patch = await readBody(req); checkPin(req); config.update(patch); clearCaches(false); delugeCookie = null; warm(false); return { ok: true, settings: config.masked() }; }],
   ['GET', /^\/api\/settings\/status$/, () => status()],
   ['GET', /^\/api\/settings\/options$/, () => options()],
   ['GET', /^\/api\/home$/, () => home()],
   ['GET', /^\/api\/browse\/(show|movie)$/, (m) => browse(m[1])],
   ['GET', /^\/api\/search$/, (m, u) => search(u.searchParams.get('q'))],
   ['GET', /^\/api\/item\/(show|movie)\/(\d+)$/, (m) => item(m[1], Number(m[2]))],
+  ['GET', /^\/api\/profiles$/, () => profilesList()],
+  ['GET', /^\/api\/profile\/me$/, (m, u, req) => myProfile(req)],
+  ['PUT', /^\/api\/profile\/me$/, async (m, u, req) => updateProfile(req, await readBody(req))],
+  ['POST', /^\/api\/profile\/([\w-]{1,64})\/unlock$/, async (m, u, req) => unlockProfile(m[1], await readBody(req))],
+  ['POST', /^\/api\/parental\/check$/, async (m, u, req) => parentalCheck(req, await readBody(req))],
+  ['POST', /^\/api\/parental\/unlock$/, body(parentalUnlock)],
   ['GET', /^\/api\/person\/(\d+)$/, (m) => person(Number(m[1]))],
   ['POST', /^\/api\/add$/, body(add)],
   ['GET', /^\/api\/releases\/(show|movie)\/(\d+)$/, (m, u) => releases(m[1], Number(m[2]), u.searchParams.get('season'), u.searchParams.get('episodeId'))],
@@ -988,7 +1096,7 @@ const routes = [
 
 const WEB = path.join(__dirname, 'web');
 http.createServer(async (req, res) => {
-  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, X-Cinema-Pin', 'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS' };
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, X-Cinema-Pin, X-Jellyfin-Token', 'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS' };
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
   const u = new URL(req.url, 'http://x');
   const tf = req.method === 'GET' && u.pathname.match(/^\/trailers\/([\w-]{6,20})\.mp4$/);
