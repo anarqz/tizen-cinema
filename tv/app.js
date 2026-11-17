@@ -180,8 +180,12 @@
         this.draw(); return true;
       },
       pick: function (u) {
-        var self = this;
-        var finish = function () { if (stack.indexOf(self) >= 0) { while (stack[stack.length - 1] !== self) popOverlay(); popOverlay(); } onSignedIn(); if (onDone) onDone(); };
+        var self = this, prev = JF.current() ? JF.current().userId : null;
+        var finish = function () {
+          if (stack.indexOf(self) >= 0) { while (stack[stack.length - 1] !== self) popOverlay(); popOverlay(); }
+          if (!JF.current() || JF.current().userId !== prev) onSignedIn();   // same profile again: keep the screen as it was
+          if (onDone) onDone();
+        };
         // after signing in to a profile not known yet (e.g. "Other user"), it may still turn out to have a PIN
         var signedIn = function () {
           var s = JF.current();
@@ -201,17 +205,14 @@
     };
   }
 
-  // Coming back to the app (Home key, launcher) on a profile with a PIN: ask who is watching again.
+  // The app always opens on "Who's watching?": at launch (boot) and when it comes back from the background
+  // (Home key, launcher). Profiles with a PIN ask for it when picked.
   function profilePickerOpen() { return stack.some(function (o) { return o.isProfiles; }); }
   document.addEventListener('visibilitychange', function () {
-    if (document.hidden || !JF.signedIn()) return;
-    var cur = JF.current();
-    loadProfilesInfo().then(function () {
-      if (!isLocked(cur.userId) || profilePickerOpen()) return;
-      unlockedId = null;
-      if (Player.active) Player.close();
-      pushOverlay(Profiles(null, false));
-    });
+    if (document.hidden || !JF.signedIn() || profilePickerOpen()) return;
+    unlockedId = null;
+    if (Player.active) Player.close();
+    pushOverlay(Profiles(null, false));
   });
 
   // Quick Connect (any user approves the code) with a password fallback for a known user.
@@ -1826,12 +1827,7 @@
       BROWSES.forEach(function (b) { b.rows = null; b.resume = null; });
       if (!cfg.jellyfinUrl || !cfg.ready) { toast(t('setup.noJellyfin'), 8000); return showTab(ORDER.indexOf('settings')); }
       if (!JF.signedIn()) { showTab(1); return pushOverlay(Profiles(null, false)); }
-      loadKids().then(function () { showTab(1); });
-      var cur = JF.current();
-      loadProfilesInfo().then(function () {
-        if (isLocked(cur.userId) && unlockedId !== cur.userId) pushOverlay(Profiles(null, false));
-        else unlockedId = cur.userId;
-      });
+      loadKids().then(function () { showTab(1); if (!profilePickerOpen()) pushOverlay(Profiles(null, false)); });
     }).catch(function () { pushOverlay(Setup(boot)); });
   }
 

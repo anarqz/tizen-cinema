@@ -320,7 +320,10 @@ function warm(force) {
       if (force) await cached(`tmdb:${lang()}:${c.type === 'show' ? 'tv' : 'movie'}:${c.tmdb}`, DAY, () => fetchDetails(c.type, c.tmdb), { force: true });
       if (c.imdb) await omdbRatings(c.imdb);
     });
-    lastWarm = { at: new Date().toISOString(), titles: titles.size, seconds: Math.round((Date.now() - t0) / 1000), forced: !!force };
+    const kids = await kidsCatalog().catch(() => null);
+    const recents = await Promise.all(['show', 'movie'].map((t) => cached(`recent:${lang()}:${t}`, 5 * 60e3, () => recentlyAdded(t)).catch(() => null)));
+    const imgs = await warmImages(snaps.concat(recents.filter(Boolean), kids ? [kids.items.map((x) => x.card)] : [])).catch((e) => ({ error: e.message }));
+    lastWarm = { at: new Date().toISOString(), titles: titles.size, images: imgs, seconds: Math.round((Date.now() - t0) / 1000), forced: !!force };
     log('pre-fetch done', lastWarm);
   })().catch((e) => log('pre-fetch failed', e.message)).finally(() => { warming = null; });
   return warming;
@@ -1185,18 +1188,58 @@ const WEB = path.join(__dirname, 'web');
 // and a LAN copy is faster anyway. Kept in DATA_DIR/img; API responses point at /img/... on this host.
 const IMG_DIR = path.join(config.DATA_DIR, 'img');
 const IMG_TYPES = { jpg: 'image/jpeg', png: 'image/png', svg: 'image/svg+xml' };
-async function serveImage(res, size, file) {
-  const type = IMG_TYPES[file.split('.').pop()], local = path.join(IMG_DIR, `${size}_${file}`);
-  const headers = { 'Content-Type': type, 'Cache-Control': 'public, max-age=2592000', 'Access-Control-Allow-Origin': '*' };
-  try { const st = fs.statSync(local); res.writeHead(200, { ...headers, 'Content-Length': st.size }); return fs.createReadStream(local).pipe(res); } catch { /* not cached yet */ }
-  try {
+const imgLocal = (size, file) => path.join(IMG_DIR, `${size}_${file}`);
+const imgFetching = new Map();
+// Download one TMDB image into the cache (once, even with concurrent callers); resolves to its local path.
+function cacheImage(size, file) {
+  const local = imgLocal(size, file);
+  if (fs.existsSync(local)) return Promise.resolve(local);
+  if (imgFetching.has(local)) return imgFetching.get(local);
+  const p = (async () => {
     const r = await fetch(`https://image.tmdb.org/t/p/${size}/${file}`, { signal: AbortSignal.timeout(20000) });
-    if (!r.ok) { res.writeHead(r.status === 404 ? 404 : 502); return res.end(); }
+    if (!r.ok) throw new HttpError(r.status === 404 ? 404 : 502, `TMDB image ${r.status}`);
     const buf = Buffer.from(await r.arrayBuffer());
     fs.mkdirSync(IMG_DIR, { recursive: true });
     fs.writeFileSync(local + '.tmp', buf); fs.renameSync(local + '.tmp', local);
-    res.writeHead(200, { ...headers, 'Content-Length': buf.length }); res.end(buf);
-  } catch (e) { log('img', size, file, e.message); res.writeHead(502); res.end(); }
+    return local;
+  })().finally(() => imgFetching.delete(local));
+  imgFetching.set(local, p);
+  return p;
+}
+async function serveImage(res, size, file) {
+  const headers = { 'Content-Type': IMG_TYPES[file.split('.').pop()], 'Cache-Control': 'public, max-age=31536000, immutable', 'Access-Control-Allow-Origin': '*' };
+  try {
+    const local = await cacheImage(size, file), st = fs.statSync(local);
+    res.writeHead(200, { ...headers, 'Content-Length': st.size }); fs.createReadStream(local).pipe(res);
+  } catch (e) { if (e.status !== 404) log('img', size, file, e.message); res.writeHead(e.status || 502); res.end(); }
+}
+// Every TMDB image URL inside a value (cards, rows, title pages), as [size, file].
+function imageRefs(value, out = new Map()) {
+  const re = /https:\/\/image\.tmdb\.org\/t\/p\/(w\d{2,4}|h\d{2,4}|original)\/([\w-]{4,80}\.(?:jpg|png|svg))/g;
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  let m; while ((m = re.exec(text))) out.set(m[1] + '/' + m[2], [m[1], m[2]]);
+  return out;
+}
+// Pre-download images so the TVs never wait on TMDB: every row on Home/Shows/Movies, the kids rows, and for
+// every title in the library its title page (backdrop, logo, cast, seasons).
+async function warmImages(snaps) {
+  const refs = new Map();
+  snaps.forEach((s) => imageRefs(s, refs));
+  const lib = await library().catch(() => null);
+  if (lib) {
+    const owned = [...lib.byTmdbMovie.values()].filter((m) => m.hasFile && m.tmdbId).map((m) => ['movie', m.tmdbId])
+      .concat([...lib.seriesById.values()].filter((x) => x.tmdbId && x.statistics && x.statistics.episodeFileCount > 0).map((x) => ['show', x.tmdbId]));
+    await mapLimit(owned, 4, async ([type, id]) => {
+      const d = await tmdbDetails(type, id);
+      imageRefs(await cardFromTmdb(type, id), refs);
+      ((d.credits && d.credits.cast) || []).slice(0, 14).forEach((c) => c.profile_path && refs.set('w185' + c.profile_path, ['w185', c.profile_path.slice(1)]));
+      (d.seasons || []).forEach((x) => x.poster_path && refs.set('w342' + x.poster_path, ['w342', x.poster_path.slice(1)]));
+    });
+  }
+  const missing = [...refs.values()].filter(([size, file]) => !fs.existsSync(imgLocal(size, file)));
+  let ok = 0;
+  await mapLimit(missing, 6, async ([size, file]) => { await cacheImage(size, file); ok++; });
+  return { images: refs.size, downloaded: ok };
 }
 function pruneImages() {   // drop images not used for 60 days
   let n = 0;
