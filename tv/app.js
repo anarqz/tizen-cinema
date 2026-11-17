@@ -129,9 +129,9 @@
   function pinError(e) {
     toast(e.code === 'pin_wrong' ? t('parental.wrong') : e.code === 'pin_wait' ? t('parental.wait') : e.code === 'pin_format' ? t('parental.format') : e.message, 5000);
   }
-  // Ask for a locked profile's PIN (no-op when it has none or was already unlocked this run).
+  // Ask for a locked profile's PIN every time it is picked (no-op when it has none).
   function unlockProfile(id, name, then) {
-    if (!isLocked(id) || unlockedId === id) { unlockedId = id; return then(); }
+    if (!isLocked(id)) { unlockedId = id; return then(); }
     ask({ title: t('pf.enter', { name: name }), numeric: true, secret: true, onDone: function (pin) {
       api('/api/profile/' + encodeURIComponent(id) + '/unlock', { pin: pin }).then(function () { unlockedId = id; then(); }).catch(pinError);
     } });
@@ -139,7 +139,7 @@
 
   function Profiles(onDone, closable) {
     return {
-      users: null, i: 0,
+      users: null, i: 0, isProfiles: true,
       mount: function (el) {
         this.el = el; var self = this;
         if (this.users) return this.draw();
@@ -192,14 +192,27 @@
           });
         };
         if (!u.Id) return pushOverlay(SignIn(null, signedIn));
-        unlockProfile(u.Id, u.Name, function () {
+        loadProfilesInfo().then(function () { unlockProfile(u.Id, u.Name, function () {
           if (JF.use(u.Id)) return finish();
           if (u.HasPassword === false) return JF.signInPassword(u.Name, '').then(finish).catch(function () { pushOverlay(SignIn(u, finish)); });
           pushOverlay(SignIn(u, finish));
-        });
+        }); });
       }
     };
   }
+
+  // Coming back to the app (Home key, launcher) on a profile with a PIN: ask who is watching again.
+  function profilePickerOpen() { return stack.some(function (o) { return o.isProfiles; }); }
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden || !JF.signedIn()) return;
+    var cur = JF.current();
+    loadProfilesInfo().then(function () {
+      if (!isLocked(cur.userId) || profilePickerOpen()) return;
+      unlockedId = null;
+      if (Player.active) Player.close();
+      pushOverlay(Profiles(null, false));
+    });
+  });
 
   // Quick Connect (any user approves the code) with a password fallback for a known user.
   function SignIn(user, then) {
