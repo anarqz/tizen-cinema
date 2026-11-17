@@ -1036,10 +1036,16 @@ async function kidsRows(types) {
   }
   const byGenre = new Map();
   for (const x of all) for (const g of x.genres) { if (!byGenre.has(g)) byGenre.set(g, []); byGenre.get(g).push(x.card); }
-  [...byGenre.entries()].filter(([, v]) => v.length >= 2).sort((a, b) => b[1].length - a[1].length).slice(0, 12)
-    .forEach(([g, v]) => rows.push({ id: `genre-${g}`, title: g, items: v.slice(0, 30) }));
-  const az = all.map((x) => x.card).sort((a, b) => String(a.title).localeCompare(String(b.title)));
-  rows.push({ id: 'all', titleKey: 'row.kidsAll', items: az });
+  // Genre rows: newest first, kept short for older TVs.
+  const newest = (a, b) => String(b.added || '').localeCompare(String(a.added || ''));
+  const addedOf = new Map(all.map((x) => [kidsKey(x.card.type, x.card.tmdb), x.added]));
+  [...byGenre.entries()].filter(([, v]) => v.length >= 2).sort((a, b) => b[1].length - a[1].length).slice(0, 10)
+    .forEach(([g, v]) => rows.push({ id: `genre-${g}`, title: g, items: v.map((c) => ({ c, added: addedOf.get(kidsKey(c.type, c.tmdb)) }))
+      .sort(newest).slice(0, 20).map((x) => x.c) }));
+  if (types.length === 1) {   // Movies / Shows tabs: everything, A-Z
+    const az = all.map((x) => x.card).sort((a, b) => String(a.title).localeCompare(String(b.title)));
+    rows.push({ id: 'all', titleKey: 'row.kidsAll', items: az });
+  }
   return withStatusRows({ rows: rows.filter((r) => r.items.length), errors: [] });
 }
 async function kidsGuard(type, tmdbId) {

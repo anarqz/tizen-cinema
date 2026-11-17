@@ -392,14 +392,33 @@
     },
     draw: function () {
       var h = '<div class="billboard" id="billboard"></div><div class="rows"><div class="rows-inner" id="rowsInner">';
-      this.allRows().forEach(function (row) {
-        var cards = row.kind === 'top10' ? row.items.map(topCard).join('') : row.items.map(landCard).join('');
+      // Images load on demand (see loadNear): hundreds of decoded backdrops at once exhaust older TVs and none show.
+      var lazy = function (html, ri, ci) { return ri < 4 && ci < 10 ? html : html.replace(' data-bg="', ' data-lz="').replace(' src="', ' data-lzsrc="'); };
+      this.allRows().forEach(function (row, ri) {
+        var cards = row.items.map(function (it, ci) { return lazy(row.kind === 'top10' ? topCard(it, ci) : landCard(it), ri, ci); }).join('');
         h += '<div class="row' + (row.kind === 'top10' ? ' top10' : '') + '"><h2>' + esc(rowTitle(row)) + '</h2><div class="strip">' + cards + '</div></div>';
       });
       this.el.innerHTML = h + '</div></div>';
       this.focus();
     },
     item: function () { var rows = this.allRows(); return rows[this.r] && rows[this.r].items[this.c]; },
+    // Load images for the rows around the focus: this row up to 10 cards past the cursor, the 3 below and the one above.
+    loadNear: function (rows) {
+      var rowEls = this.el.querySelectorAll('.row'), self = this;
+      for (var ri = Math.max(0, this.r - 1); ri <= Math.min(rows.length - 1, this.r + 3); ri++) {
+        var upto = (ri === self.r ? self.c : (self.cols[rows[ri].id] || 0)) + 10;
+        var cells = rowEls[ri].querySelectorAll('.strip > *');
+        for (var ci = 0; ci < cells.length && ci <= upto; ci++) {
+          var lz = cells[ci].querySelectorAll('[data-lz], [data-lzsrc]');
+          var all = [cells[ci]].concat(Array.prototype.slice.call(lz));
+          for (var n = 0; n < all.length; n++) {
+            var e = all[n], u = e.getAttribute('data-lz'), src = e.getAttribute('data-lzsrc');
+            if (u != null) { e.removeAttribute('data-lz'); if (u) e.style.backgroundImage = 'url("' + u + '")'; }
+            if (src != null) { e.removeAttribute('data-lzsrc'); e.setAttribute('src', src); }
+          }
+        }
+      }
+    },
     focus: function () {
       var rows = this.allRows(); if (!rows.length) return;
       var inner = $('rowsInner'); if (!inner) return;
@@ -414,6 +433,7 @@
       }
       inner.style.transform = 'translateY(' + (-rowEl.offsetTop) + 'px)';
       strip.style.transform = 'translateX(' + (-Math.max(0, this.c - 1) * (top10 ? 340 : 370)) + 'px)';
+      this.loadNear(rows);
       var it = this.item(); if (!it) return;
       setBackdrop(it.backdrop);
       var meta = [ratingPills(it.ratings || { tmdb: it.rating }), '<span>' + esc(it.year || '') + '</span>', '<span>' + typeLabel(it.type) + '</span>', statusPill(it.status)].join('');
