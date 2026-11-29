@@ -970,6 +970,7 @@ async function whoAmI(req) {
     });
   if (!me) return hit.user;
   const user = { id: me.Id, name: me.Name, admin: !!(me.Policy && me.Policy.IsAdministrator) };
+  if (user.admin) keyStatus.admins++;
   whoCache.set(token, { at: Date.now(), user });
   if (user.admin && !C().jellyfin.apiKey) ensureJellyfinKey(token).catch((e) => log('jellyfin api key:', e.message));
   return user;
@@ -979,9 +980,11 @@ async function whoAmI(req) {
 // Rescans need admin rights, so the server runs them with its own API key: whichever profile asks
 // (family and kids profiles are usually not admins). The key is created once, the first time an admin
 // profile uses Cinema (Jellyfin › Dashboard › API Keys shows it as "Cinema"), or can be pasted in Settings.
-let keyPending = null;
+let keyPending = null, keyStatus = { tried: null, error: null, admins: 0 };
 function ensureJellyfinKey(adminToken) {
   if (keyPending) return keyPending;
+  if (keyStatus.tried && Date.now() - Date.parse(keyStatus.tried) < 60e3) return Promise.resolve();   // at most once a minute
+  keyStatus.tried = new Date().toISOString();
   keyPending = (async () => {
     const base = need(C().jellyfin.url, 'Jellyfin URL'), h = { headers: jfAuth(adminToken), timeout: 10000 };
     const list = async () => ((await getJSON(base + '/Auth/Keys', h)) || {}).Items || [];
@@ -993,8 +996,9 @@ function ensureJellyfinKey(adminToken) {
     const key = mine.sort((a, b) => String(b.DateCreated).localeCompare(String(a.DateCreated)))[0];
     if (!key || !key.AccessToken) throw new Error('could not create a key');
     config.update({ jellyfin: { apiKey: key.AccessToken } });
+    keyStatus.error = null;
     log('jellyfin: API key for rescans saved');
-  })().finally(() => { keyPending = null; });
+  })().catch((e) => { keyStatus.error = e.message; throw e; }).finally(() => { keyPending = null; });
   return keyPending;
 }
 async function jfAdmin(req, method, p) {
@@ -1027,6 +1031,14 @@ async function jfScanStatus(req) {
   const tasks = await jfAdmin(req, 'GET', '/ScheduledTasks?isHidden=false');
   const t = (tasks || []).find((x) => x.Key === 'RefreshLibrary');
   return t ? { running: t.State === 'Running', percent: Math.round(t.CurrentProgressPercentage || 0) } : { running: false, percent: 0 };
+}
+// Diagnostics: the streams Jellyfin lists for a movie (by TMDB id), read with the server's key.
+async function jfStreams(req, type, tmdb) {
+  if (!C().jellyfin.apiKey) return { key: false };
+  const kind = type === 'show' ? 'Series' : 'Movie';
+  const r = await jfAdmin(req, 'GET', `/Items?Recursive=true&IncludeItemTypes=${kind}&AnyProviderIdEquals=tmdb.${Number(tmdb)}&Fields=MediaStreams,Path,DateLastRefreshed,DateLastSaved`);
+  return { key: true, items: (r.Items || []).map((it) => ({ id: it.Id, name: it.Name, path: it.Path, refreshed: it.DateLastRefreshed, saved: it.DateLastSaved,
+    subs: (it.MediaStreams || []).filter((x) => x.Type === 'Subtitle').map((x) => ({ i: x.Index, lang: x.Language, ext: !!x.IsExternal, codec: x.Codec, path: x.Path ? x.Path.split('/').pop() : null })) })) };
 }
 // One item (movie, series, season, episode). mode 'full' re-probes the files (new audio/subtitle files).
 async function jfRefresh(req, b) {
@@ -1281,7 +1293,7 @@ function readBody(req) {
 }
 const body = (fn) => async (m, u, req) => fn(await readBody(req));
 const routes = [
-  ['GET', /^\/health$/, () => ({ ok: true, version: VERSION, cache: store.stats(), prefetch: lastWarm, prefetching: !!warming })],
+  ['GET', /^\/health$/, () => ({ ok: true, version: VERSION, cache: store.stats(), prefetch: lastWarm, prefetching: !!warming, jellyfinKey: { set: !!C().jellyfin.apiKey, ...keyStatus } })],
   ['GET', /^\/api\/public$/, () => publicConfig()],
   ['GET', /^\/api\/settings$/, (m, u, req) => { checkPin(req); return { settings: config.masked(), pinRequired: !!C().security.pin }; }],
   ['PUT', /^\/api\/settings$/, async (m, u, req) => { const patch = await readBody(req); checkPin(req); config.update(patch); clearCaches(false); delugeCookie = null; warm(false); return { ok: true, settings: config.masked() }; }],
@@ -1341,6 +1353,7 @@ const routes = [
   ['POST', /^\/api\/jf\/scan$/, async (m, u, req) => jfScan(req, await readBody(req))],
   ['GET', /^\/api\/jf\/scan\/status$/, (m, u, req) => jfScanStatus(req)],
   ['POST', /^\/api\/jf\/refresh$/, async (m, u, req) => jfRefresh(req, await readBody(req))],
+  ['GET', /^\/api\/jf\/streams\/(movie|show)\/(\d+)$/, (m, u, req) => jfStreams(req, m[1], m[2])],
   ['GET', /^\/api\/progress$/, (m, u, req) => (req.kids ? { items: {} } : progress())],
   ['POST', /^\/api\/sync$/, body((b) => syncNow(b && b.scope))],
   ['GET', /^\/api\/sync\/attention$/, () => attention()],

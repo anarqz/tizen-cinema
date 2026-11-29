@@ -694,7 +694,10 @@
   function downloadCandidate(c) {
     if (ui.dl && /^(downloading|refreshing|waiting)$/.test(ui.dl.status)) return;
     var body = subContext(); body.candidate = c;
-    var before = textSubs().map(function (s) { return s.Index; });
+    // Remember the external subtitle files Jellyfin already lists; the new one is the file not among them
+    // (stream numbers can shift when Jellyfin adds a file, so they are not compared).
+    var extKey = function (x) { return (x.Path || '') + '|' + (x.Language || '') + '|' + (x.DisplayTitle || ''); };
+    var before = (info.streams || []).filter(function (x) { return x.Type === 'Subtitle' && x.IsExternal; }).map(extKey);
     setDl('downloading', t('pl.dlBazarr', { l: c.language || '', p: c.provider }));
     U.api('/api/subs/download', body).then(function () {
       setDl('refreshing', t('pl.dlRefresh'));
@@ -705,14 +708,16 @@
       });
     }).then(function () {
       setDl('waiting', t('pl.dlWaiting'));
-      var started = Date.now();
+      var started = Date.now(), deep = false;
       return new Promise(function (resolve, reject) {
         (function poll() {
           JF.item(ctx.itemId).then(function (it) {
-            var subsNow = (it.MediaStreams || []).filter(function (x) { return x.Type === 'Subtitle'; });
-            var fresh = subsNow.filter(function (x) { return x.IsExternal && before.indexOf(x.Index) === -1; });
+            var fresh = (it.MediaStreams || []).filter(function (x) { return x.Type === 'Subtitle' && x.IsExternal && before.indexOf(extKey(x)) === -1; });
             if (fresh.length) { item = it; info.streams = it.MediaStreams; return resolve(fresh[0]); }
-            if (Date.now() - started > 45000) return reject(new Error(t('pl.notListed')));
+            var waited = Date.now() - started;
+            // Not there yet: once, ask Jellyfin to re-read the file and the subtitle files next to it.
+            if (!deep && waited > 25000) { deep = true; JF.rescanItem(ctx.itemId).catch(function () {}); }
+            if (waited > 90000) return reject(new Error(t('pl.notListed')));
             setTimeout(poll, 3000);
           }).catch(reject);
         })();
