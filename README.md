@@ -94,6 +94,7 @@ All settings live in `data/config.json` on the server and are edited from the ap
 | Setting | Env variable | Notes |
 |---|---|---|
 | Jellyfin URL | `JELLYFIN_URL` | Address the **TV** uses to reach Jellyfin |
+| Jellyfin API key | `JELLYFIN_API_KEY` | Optional. Used only for library rescans (Sync, new subtitles), which need admin rights. Created automatically the first time a Jellyfin **admin** profile opens Cinema |
 | TMDB token | `TMDB_TOKEN` | "API Read Access Token" (v4) |
 | Trakt client ID | `TRAKT_CLIENT_ID` | Create an app at trakt.tv/oauth/applications |
 | OMDb key | `OMDB_API_KEY` | omdbapi.com (activate it from the e-mail) |
