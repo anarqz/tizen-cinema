@@ -140,32 +140,17 @@
   };
   JF.image = function (id, kind, w) { return SERVER + '/Items/' + id + '/Images/' + kind + '?maxWidth=' + (w || 640); };
 
-  // Library scan (needs an admin account) and its progress from the scheduled-task list.
-  JF.scanLibrary = function () { return req('POST', '/Library/Refresh'); };
-  JF.scanProgress = function () {
-    return req('GET', '/ScheduledTasks?isHidden=false').then(function (tasks) {
-      var t = (tasks || []).filter(function (x) { return x.Key === 'RefreshLibrary'; })[0];
-      return t ? { running: t.State === 'Running', percent: Math.round(t.CurrentProgressPercentage || 0),
-                   last: t.LastExecutionResult && t.LastExecutionResult.EndTimeUtc } : null;
-    });
-  };
-  // Partial sync: re-scan one library (movies / tvshows) or one folder (series, season) instead of
-  // everything. Same call the Jellyfin dashboard's "Scan library" uses; needs an admin account.
-  JF.libraries = function () {
-    return req('GET', '/Library/VirtualFolders').then(function (r) {
-      return (r || []).map(function (f) {
-        return { id: f.ItemId, name: f.Name, type: f.CollectionType, active: f.RefreshStatus === 'Active', percent: Math.round(f.RefreshProgress || 0) };
-      });
-    });
-  };
-  JF.scanFolder = function (id) {
-    return req('POST', '/Items/' + id + '/Refresh?Recursive=true&MetadataRefreshMode=Default&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false');
-  };
-  JF.forget = function (type, tmdb) { delete findCache[type + ':' + tmdb]; };
+  // Library rescans need Jellyfin admin rights, so the Cinema server runs them with its own API key
+  // (whichever profile is signed in). Same calls as the dashboard's "Scan library".
+  function srv(path, body) { return window.Cinema.api(path, body); }
+  JF.scanLibrary = function () { return srv('/api/jf/scan', { scope: 'all' }); };
+  JF.scanProgress = function () { return srv('/api/jf/scan/status'); };
+  JF.libraries = function () { return srv('/api/jf/libraries'); };
+  JF.scanFolder = function (id) { return srv('/api/jf/refresh', { id: id, mode: 'default' }); };
   // Re-probe one item's files (new external subtitles, replaced file with other audio tracks).
-  JF.rescanItem = function (id) {
-    return req('POST', '/Items/' + id + '/Refresh?Recursive=true&MetadataRefreshMode=FullRefresh&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false');
-  };
+  JF.rescanItem = function (id) { return srv('/api/jf/refresh', { id: id, mode: 'full' }); };
+  JF.refreshItem = function (id) { return srv('/api/jf/refresh', { id: id, mode: 'default', recursive: false }); };
+  JF.forget = function (type, tmdb) { delete findCache[type + ':' + tmdb]; };
   JF.seasons = function (seriesId) {
     return req('GET', '/Shows/' + seriesId + '/Seasons?UserId=' + uid()).then(function (r) { return r.Items || []; });
   };
@@ -175,9 +160,6 @@
   };
   JF.segments = function (id) {
     return req('GET', '/MediaSegments/' + id).then(function (r) { return (r && r.Items) || []; }).catch(function () { return []; });
-  };
-  JF.refreshItem = function (id) {
-    return req('POST', '/Items/' + id + '/Refresh?MetadataRefreshMode=Default&ImageRefreshMode=None&ReplaceAllMetadata=false&ReplaceAllImages=false');
   };
 
   // What this TV (2020 Tizen 5.5) plays natively. Text subtitles are delivered "External" so the

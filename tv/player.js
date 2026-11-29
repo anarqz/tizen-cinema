@@ -699,7 +699,8 @@
     U.api('/api/subs/download', body).then(function () {
       setDl('refreshing', t('pl.dlRefresh'));
       return JF.refreshItem(ctx.itemId).catch(function (e) {
-        if (/403/.test(e.message)) throw new Error(t('pl.dlNoAdmin'));
+        if (e.code === 'jf_admin') throw new Error(t('pl.dlNoAdmin'));
+        if (e.code === 'jf_key_invalid') throw new Error(t('dl.badKey'));
         throw e;
       });
     }).then(function () {

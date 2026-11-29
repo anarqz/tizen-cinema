@@ -959,16 +959,81 @@ async function whoAmI(req) {
   const token = req.headers['x-jellyfin-token'];
   if (!token) throw new HttpError(401, 'Sign in to Jellyfin first', 'no_profile');
   const hit = whoCache.get(token);
-  if (hit && Date.now() - hit.at < 10 * 60e3) return hit.user;
+  if (hit && Date.now() - hit.at < 10 * 60e3) {
+    if (hit.user.admin && !C().jellyfin.apiKey) ensureJellyfinKey(token).catch((e) => log('jellyfin api key:', e.message));
+    return hit.user;
+  }
   const me = await getJSON(need(C().jellyfin.url, 'Jellyfin URL') + '/Users/Me', { headers: { Authorization: 'MediaBrowser Client="Cinema", Device="Cinema server", DeviceId="cinema-server", Version="' + VERSION + '", Token="' + token.replace(/"/g, '') + '"' }, timeout: 8000 })
     .catch((e) => {
       if (hit && !/ 40[13]/.test(e.message)) return null;   // Jellyfin unreachable: trust the last answer for this token
       throw new HttpError(401, 'Jellyfin session not valid', 'no_profile');
     });
   if (!me) return hit.user;
-  const user = { id: me.Id, name: me.Name };
+  const user = { id: me.Id, name: me.Name, admin: !!(me.Policy && me.Policy.IsAdministrator) };
   whoCache.set(token, { at: Date.now(), user });
+  if (user.admin && !C().jellyfin.apiKey) ensureJellyfinKey(token).catch((e) => log('jellyfin api key:', e.message));
   return user;
+}
+
+// ── Jellyfin library rescans ─────────────────────────────────────────────────
+// Rescans need admin rights, so the server runs them with its own API key: whichever profile asks
+// (family and kids profiles are usually not admins). The key is created once, the first time an admin
+// profile uses Cinema (Jellyfin › Dashboard › API Keys shows it as "Cinema"), or can be pasted in Settings.
+let keyPending = null;
+function ensureJellyfinKey(adminToken) {
+  if (keyPending) return keyPending;
+  keyPending = (async () => {
+    const base = need(C().jellyfin.url, 'Jellyfin URL'), h = { headers: jfAuth(adminToken), timeout: 10000 };
+    const list = async () => ((await getJSON(base + '/Auth/Keys', h)) || {}).Items || [];
+    let mine = (await list()).filter((k) => k.AppName === 'Cinema');
+    if (!mine.length) {
+      await getJSON(base + '/Auth/Keys?app=Cinema', { ...h, method: 'POST' });
+      mine = (await list()).filter((k) => k.AppName === 'Cinema');
+    }
+    const key = mine.sort((a, b) => String(b.DateCreated).localeCompare(String(a.DateCreated)))[0];
+    if (!key || !key.AccessToken) throw new Error('could not create a key');
+    config.update({ jellyfin: { apiKey: key.AccessToken } });
+    log('jellyfin: API key for rescans saved');
+  })().finally(() => { keyPending = null; });
+  return keyPending;
+}
+async function jfAdmin(req, method, p) {
+  const key = C().jellyfin.apiKey, token = key || req.headers['x-jellyfin-token'];
+  if (!token) throw new HttpError(401, 'Sign in to Jellyfin first', 'no_profile');
+  try {
+    return await getJSON(need(C().jellyfin.url, 'Jellyfin URL') + p, { method, headers: jfAuth(token), timeout: 20000 });
+  } catch (e) {
+    if (/ 40[13]\b/.test(e.message)) {
+      throw new HttpError(403, key ? 'The Jellyfin API key in Settings is not valid' : 'Library rescans need a Jellyfin admin: open Cinema once on an admin profile, or add a Jellyfin API key in Settings', key ? 'jf_key_invalid' : 'jf_admin');
+    }
+    throw e;
+  }
+}
+const JF_ID = /^[a-f0-9]{32}$/i;
+async function jfLibraries(req) {
+  const r = await jfAdmin(req, 'GET', '/Library/VirtualFolders');
+  return (r || []).map((f) => ({ id: f.ItemId, name: f.Name, type: f.CollectionType || null, active: f.RefreshStatus === 'Active', percent: Math.round(f.RefreshProgress || 0) }));
+}
+async function jfScan(req, b) {
+  if (b.scope === 'all') { await jfAdmin(req, 'POST', '/Library/Refresh'); return { ok: true }; }
+  const want = b.scope === 'movie' ? 'movies' : b.scope === 'show' ? 'tvshows' : null;
+  if (!want) throw new HttpError(400, 'Invalid scope');
+  const libs = (await jfLibraries(req)).filter((l) => l.type === want);
+  if (!libs.length) throw new HttpError(404, `Jellyfin has no ${b.scope === 'movie' ? 'Movies' : 'Shows'} library`, 'no_library');
+  for (const l of libs) await jfAdmin(req, 'POST', `/Items/${l.id}/Refresh?Recursive=true&MetadataRefreshMode=Default&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false`);
+  return { ok: true, ids: libs.map((l) => l.id) };
+}
+async function jfScanStatus(req) {
+  const tasks = await jfAdmin(req, 'GET', '/ScheduledTasks?isHidden=false');
+  const t = (tasks || []).find((x) => x.Key === 'RefreshLibrary');
+  return t ? { running: t.State === 'Running', percent: Math.round(t.CurrentProgressPercentage || 0) } : { running: false, percent: 0 };
+}
+// One item (movie, series, season, episode). mode 'full' re-probes the files (new audio/subtitle files).
+async function jfRefresh(req, b) {
+  if (!JF_ID.test(b.id || '')) throw new HttpError(400, 'Invalid item id');
+  const mode = b.mode === 'full' ? 'FullRefresh' : 'Default';
+  await jfAdmin(req, 'POST', `/Items/${b.id}/Refresh?Recursive=${b.recursive === false ? 'false' : 'true'}&MetadataRefreshMode=${mode}&ImageRefreshMode=${b.recursive === false ? 'None' : 'Default'}&ReplaceAllMetadata=false&ReplaceAllImages=false`);
+  return { ok: true };
 }
 const profileView = (p) => ({ name: p.name, locked: !!p.pin, kids: !!p.kids });
 function profilesList() { return Object.fromEntries(Object.entries(profilesDb).map(([id, p]) => [id, profileView(p)])); }
@@ -1272,6 +1337,10 @@ const routes = [
   ['GET', /^\/api\/torrent\/([a-fA-F0-9]{40})$/, (m) => torrentDetail(m[1])],
   ['POST', /^\/api\/torrent\/([a-fA-F0-9]{40})\/(\w+)$/, async (m, u, req) => torrentAction(m[1], m[2], await readBody(req))],
   ['GET', /^\/api\/upcoming$/, () => upcoming()],
+  ['GET', /^\/api\/jf\/libraries$/, (m, u, req) => jfLibraries(req)],
+  ['POST', /^\/api\/jf\/scan$/, async (m, u, req) => jfScan(req, await readBody(req))],
+  ['GET', /^\/api\/jf\/scan\/status$/, (m, u, req) => jfScanStatus(req)],
+  ['POST', /^\/api\/jf\/refresh$/, async (m, u, req) => jfRefresh(req, await readBody(req))],
   ['GET', /^\/api\/progress$/, (m, u, req) => (req.kids ? { items: {} } : progress())],
   ['POST', /^\/api\/sync$/, body((b) => syncNow(b && b.scope))],
   ['GET', /^\/api\/sync\/attention$/, () => attention()],

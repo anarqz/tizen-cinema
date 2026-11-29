@@ -183,7 +183,7 @@
         var self = this, prev = JF.current() ? JF.current().userId : null;
         var finish = function () {
           if (stack.indexOf(self) >= 0) { while (stack[stack.length - 1] !== self) popOverlay(); popOverlay(); }
-          if (!JF.current() || JF.current().userId !== prev) onSignedIn();   // same profile again: keep the screen as it was
+          if (!JF.current() || JF.current().userId !== prev) onSignedIn(!!prev);   // same profile again: keep the screen as it was
           if (onDone) onDone();
         };
         // after signing in to a profile not known yet (e.g. "Other user"), it may still turn out to have a PIN
@@ -247,12 +247,24 @@
     };
   }
 
-  function onSignedIn() {
+  // A new profile: nothing of the previous one may stay on screen (pages opened under it, its
+  // "Continue watching", search results). userGen invalidates answers still on their way.
+  var userGen = 0;
+  function closeOverlays() {
+    while (stack.length) { var o = stack.pop(); if (o.unmount) o.unmount(); }
+    $('overlay').classList.add('hidden'); $('overlay').innerHTML = '';
+  }
+  function onSignedIn(switched) {
+    userGen++;
+    if (switched) closeOverlays();
     paintAvatar();
+    BROWSES.forEach(function (b) { b.rows = null; b.resume = null; b.r = 0; b.c = 0; b.cols = {}; b.dirty = false; b.seq++; });
+    Search.reset && Search.reset();
+    if (switched && current !== Settings) $('screen').innerHTML = '<div class="loading-center"><div class="ring"></div></div>';
+    var gen = userGen;
     loadKids().then(function () {
+      if (gen !== userGen) return;
       paintRail();
-      BROWSES.forEach(function (b) { b.rows = null; b.resume = null; b.r = 0; b.c = 0; });
-      Search.reset && Search.reset();
       if (kidsMode && (current === Downloads || current === Upcoming)) return showTab(ORDER.indexOf('discover'));
       Discover.loadResume();
       if (current && current.mount) current.mount($('screen'));
@@ -358,7 +370,7 @@
 
   // ── browse screens (Home, TV Shows, Movies) ─────────────────────────────────
   function Browse(path, onlyType) { return {
-    rows: null, resume: null, r: 0, c: 0, cols: {},
+    rows: null, resume: null, r: 0, c: 0, cols: {}, dirty: false, seq: 0,
     mount: function (el) {
       this.el = el;
       if (!this.rows) {
@@ -379,6 +391,8 @@
     loadResume: function () {
       var self = this;
       if (!JF.signedIn()) return;
+      // Answers that arrive after a profile switch or a newer request are dropped.
+      var seq = ++this.seq, gen = userGen, stale = function () { return seq !== self.seq || gen !== userGen; };
       JF.resume().then(function (items) {
         var seriesIds = items.filter(function (i) { return i.SeriesId; }).map(function (i) { return i.SeriesId; });
         return JF.providerIds(seriesIds).then(function (prov) {
@@ -396,15 +410,18 @@
           });
         });
       }).then(function (cards) {
+        if (stale()) return;
         if (onlyType) cards = cards.filter(function (c) { return c.type === onlyType; });
         cards = cards.filter(kidsOk);
         var had = !!(self.resume && self.resume.items.length);
         self.resume = { id: 'resume', kind: 'resume', titleKey: 'row.continue', items: cards };
         if (!had && cards.length && self.rows && self.r > 0) self.r++;
-        if (current === self && self.rows && !overlayOpen()) self.draw();
+        // Not visible right now: redraw when it is, so the cards on screen always match the data.
+        if (current === self && self.rows && !overlayOpen()) self.draw(); else if (self.rows) self.dirty = true;
       }).catch(function () { /* not fatal */ });
     },
     draw: function () {
+      this.dirty = false;
       var h = '<div class="billboard" id="billboard"></div><div class="rows"><div class="rows-inner" id="rowsInner">';
       // Images load on demand (see loadNear): hundreds of decoded backdrops at once exhaust older TVs and none show.
       var lazy = function (html, ri, ci) { return ri < 4 && ci < 10 ? html : html.replace(' data-bg="', ' data-lz="').replace(' src="', ' data-lzsrc="'); };
@@ -434,6 +451,7 @@
       }
     },
     focus: function () {
+      if (this.dirty && this.el) return this.draw();
       var rows = this.allRows(); if (!rows.length) return;
       var inner = $('rowsInner'); if (!inner) return;
       this.r = Math.min(this.r, rows.length - 1);
@@ -479,7 +497,7 @@
     refreshStatus: function () { this.rows = null; },
     reloadDownloads: function () {   // a download finished: fresh statuses without the loading screen
       var self = this;
-      api(path).then(function (d) { self.rows = d.rows; if (current === self && !overlayOpen()) self.draw(); }).catch(function () {});
+      api(path).then(function (d) { self.rows = d.rows; if (current === self && !overlayOpen()) self.draw(); else self.dirty = true; }).catch(function () {});
     }
   }; }
   var Home = Browse('/api/home'), Shows = Browse('/api/browse/show', 'show'), Movies = Browse('/api/browse/movie', 'movie');
@@ -640,7 +658,7 @@
   function syncLabel(scope) { var s = syncState(scope); return (s.running || s.idle ? '⟳  ' : s.err ? '✗  ' : '✓  ') + t(s.key, s.p || {}); }
   function syncError(s, e) {
     s.err = true;
-    if (/403/.test(e.message)) { s.key = 'dl.noAdmin'; s.p = null; } else { s.key = 'common.error'; s.p = { msg: e.message }; }
+    if (e.code === 'jf_admin' || e.code === 'jf_key_invalid') { s.key = e.code === 'jf_admin' ? 'dl.noAdmin' : 'dl.badKey'; s.p = null; } else { s.key = 'common.error'; s.p = { msg: e.message }; }
   }
   function pollUntil(check, onTick) {   // check() -> Promise<{ done, p }>
     return new Promise(function (resolve) {

@@ -9,7 +9,8 @@ const FILE = path.join(DATA_DIR, 'config.json');
 
 // section -> field -> { env: [names...], secret?: bool, noHint?: bool (PINs: not even the last digits), def?: value }
 const SCHEMA = {
-  jellyfin: { url: { env: ['JELLYFIN_URL'] } },
+  // apiKey: used only for library rescans (they need admin rights); created automatically from an admin profile.
+  jellyfin: { url: { env: ['JELLYFIN_URL'] }, apiKey: { env: ['JELLYFIN_API_KEY'], secret: true } },
   sonarr: {
     url: { env: ['SONARR_URL'] }, apiKey: { env: ['SONARR_API_KEY'], secret: true },
     qualityProfile: { env: ['SONARR_QUALITY_PROFILE', 'SONARR_PROFILE'] },
