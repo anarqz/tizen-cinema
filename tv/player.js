@@ -715,6 +715,12 @@
             var fresh = (it.MediaStreams || []).filter(function (x) { return x.Type === 'Subtitle' && x.IsExternal && before.indexOf(extKey(x)) === -1; });
             if (fresh.length) { item = it; info.streams = it.MediaStreams; return resolve(fresh[0]); }
             var waited = Date.now() - started;
+            // Bazarr names files by language, so a second download in a language that already had a file
+            // overwrites it: no new file will appear. After the refresh, reload that existing track instead.
+            var want = bazarrCode(c.languageCode || c.language), same = (it.MediaStreams || []).filter(function (x) {
+              return x.Type === 'Subtitle' && x.IsExternal && bazarrCode(x.Language) === want && !x.IsForced === !c.forced;
+            })[0];
+            if (same && waited > 4000) { item = it; info.streams = it.MediaStreams; return resolve(same); }
             // Not there yet: once, ask Jellyfin to re-read the file and the subtitle files next to it.
             if (!deep && waited > 25000) { deep = true; JF.rescanItem(ctx.itemId).catch(function () {}); }
             if (waited > 90000) return reject(new Error(t('pl.notListed')));

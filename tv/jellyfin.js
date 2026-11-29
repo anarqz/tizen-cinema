@@ -200,7 +200,7 @@
 
   // Text subtitle events as JSON (Jellyfin converts SRT/ASS/embedded text tracks).
   JF.subtitleEvents = function (itemId, mediaSourceId, index) {
-    return fetch(SERVER + '/Videos/' + itemId + '/' + mediaSourceId + '/Subtitles/' + index + '/0/Stream.js?' + keyParam())
+    return fetch(SERVER + '/Videos/' + itemId + '/' + mediaSourceId + '/Subtitles/' + index + '/0/Stream.js?' + keyParam() + '&_=' + Date.now())
       .then(function (r) { if (!r.ok) throw new Error('subtitle ' + r.status); return r.json(); })
       .then(function (j) {
         return (j.TrackEvents || []).map(function (e) {

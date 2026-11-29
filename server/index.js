@@ -1036,8 +1036,10 @@ async function jfScanStatus(req) {
 async function jfStreams(req, type, tmdb) {
   if (!C().jellyfin.apiKey) return { key: false };
   const kind = type === 'show' ? 'Series' : 'Movie';
-  const r = await jfAdmin(req, 'GET', `/Items?Recursive=true&IncludeItemTypes=${kind}&AnyProviderIdEquals=tmdb.${Number(tmdb)}&Fields=MediaStreams,Path,DateLastRefreshed,DateLastSaved`);
-  return { key: true, items: (r.Items || []).map((it) => ({ id: it.Id, name: it.Name, path: it.Path, refreshed: it.DateLastRefreshed, saved: it.DateLastSaved,
+  const r = await jfAdmin(req, 'GET', `/Items?Recursive=true&IncludeItemTypes=${kind}&Fields=MediaStreams,Path,ProviderIds,DateLastRefreshed,DateLastSaved`);
+  // Jellyfin ignores AnyProviderIdEquals here, so match the TMDB id ourselves
+  const mine = (r.Items || []).filter((it) => it.ProviderIds && String(it.ProviderIds.Tmdb) === String(Number(tmdb)));
+  return { key: true, items: mine.map((it) => ({ id: it.Id, name: it.Name, path: it.Path, refreshed: it.DateLastRefreshed, saved: it.DateLastSaved,
     subs: (it.MediaStreams || []).filter((x) => x.Type === 'Subtitle').map((x) => ({ i: x.Index, lang: x.Language, ext: !!x.IsExternal, codec: x.Codec, path: x.Path ? x.Path.split('/').pop() : null })) })) };
 }
 // One item (movie, series, season, episode). mode 'full' re-probes the files (new audio/subtitle files).
