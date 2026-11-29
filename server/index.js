@@ -1001,11 +1001,13 @@ function ensureJellyfinKey(adminToken) {
   })().catch((e) => { keyStatus.error = e.message; throw e; }).finally(() => { keyPending = null; });
   return keyPending;
 }
-async function jfAdmin(req, method, p) {
+async function jfAdmin(req, method, p, body) {
   const key = C().jellyfin.apiKey, token = key || req.headers['x-jellyfin-token'];
   if (!token) throw new HttpError(401, 'Sign in to Jellyfin first', 'no_profile');
   try {
-    return await getJSON(need(C().jellyfin.url, 'Jellyfin URL') + p, { method, headers: jfAuth(token), timeout: 20000 });
+    const opts = { method, headers: jfAuth(token), timeout: 20000 };
+    if (body !== undefined) { opts.headers = { ...opts.headers, 'Content-Type': 'application/json' }; opts.body = JSON.stringify(body); }
+    return await getJSON(need(C().jellyfin.url, 'Jellyfin URL') + p, opts);
   } catch (e) {
     if (/ 40[13]\b/.test(e.message)) {
       throw new HttpError(403, key ? 'The Jellyfin API key in Settings is not valid' : 'Library rescans need a Jellyfin admin: open Cinema once on an admin profile, or add a Jellyfin API key in Settings', key ? 'jf_key_invalid' : 'jf_admin');
@@ -1033,14 +1035,56 @@ async function jfScanStatus(req) {
   return t ? { running: t.State === 'Running', percent: Math.round(t.CurrentProgressPercentage || 0) } : { running: false, percent: 0 };
 }
 // Diagnostics: the streams Jellyfin lists for a movie (by TMDB id), read with the server's key.
-async function jfStreams(req, type, tmdb) {
+async function jfStreams(req, type, tmdb, q) {
   if (!C().jellyfin.apiKey) return { key: false };
   const kind = type === 'show' ? 'Series' : 'Movie';
-  const r = await jfAdmin(req, 'GET', `/Items?Recursive=true&IncludeItemTypes=${kind}&Fields=MediaStreams,Path,ProviderIds,DateLastRefreshed,DateLastSaved`);
-  // Jellyfin ignores AnyProviderIdEquals here, so match the TMDB id ourselves
-  const mine = (r.Items || []).filter((it) => it.ProviderIds && String(it.ProviderIds.Tmdb) === String(Number(tmdb)));
-  return { key: true, items: mine.map((it) => ({ id: it.Id, name: it.Name, path: it.Path, refreshed: it.DateLastRefreshed, saved: it.DateLastSaved,
+  const search = q ? `&SearchTerm=${encodeURIComponent(q)}` : '';
+  const r = await jfAdmin(req, 'GET', `/Items?Recursive=true&IncludeItemTypes=${kind}${search}&Fields=MediaStreams,Path,ProviderIds,DateLastRefreshed,DateLastSaved`);
+  // Jellyfin ignores AnyProviderIdEquals here, so match the TMDB id ourselves (a name search lists every hit)
+  const mine = (r.Items || []).filter((it) => q || (it.ProviderIds && String(it.ProviderIds.Tmdb) === String(Number(tmdb))));
+  return { key: true, items: mine.map((it) => ({ id: it.Id, name: it.Name, year: it.ProductionYear, ids: it.ProviderIds, path: it.Path, refreshed: it.DateLastRefreshed, saved: it.DateLastSaved,
     subs: (it.MediaStreams || []).filter((x) => x.Type === 'Subtitle').map((x) => ({ i: x.Index, lang: x.Language, ext: !!x.IsExternal, codec: x.Codec, path: x.Path ? x.Path.split('/').pop() : null })) })) };
+}
+// Jellyfin sometimes fails to match a folder (e.g. "Blade Runner 2099" read as a 2099 release) and leaves the
+// item without provider ids, so nothing can find it by TMDB id. Find it by name and identify it as this TMDB title.
+const normTitle = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+async function jfIdentify(req, b) {
+  const type = b.type === 'show' ? 'show' : 'movie', tmdb = Number(b.tmdb);
+  if (!tmdb || !b.title) throw new HttpError(400, 'type, tmdb and title are required');
+  if (!C().jellyfin.apiKey) throw new HttpError(403, 'Needs the Jellyfin admin key', 'jf_admin');
+  const kind = type === 'show' ? 'Series' : 'Movie', names = [b.title, b.originalTitle].filter(Boolean).map(normTitle);
+  const found = [];
+  for (const q of new Set([b.title, b.originalTitle].filter(Boolean))) {
+    const r = await jfAdmin(req, 'GET', `/Items?Recursive=true&IncludeItemTypes=${kind}&SearchTerm=${encodeURIComponent(q)}&Fields=ProviderIds,Path`);
+    for (const it of r.Items || []) if (!found.some((f) => f.Id === it.Id)) found.push(it);
+  }
+  const already = found.find((it) => it.ProviderIds && String(it.ProviderIds.Tmdb) === String(tmdb));
+  let target;
+  if (b.force) {
+    // "Fix metadata": the Jellyfin item living in this title's Sonarr/Radarr folder, whatever Jellyfin matched it to
+    const lib = await library(), arr = [...(type === 'show' ? lib.seriesById : lib.moviesById).values()].find((x) => x.tmdbId === tmdb);
+    const folder = arr && arr.path ? arr.path.replace(/\/+$/, '').split('/').pop() : null;
+    if (folder) {
+      const all = await jfAdmin(req, 'GET', `/Items?Recursive=true&IncludeItemTypes=${kind}&Fields=ProviderIds,Path`);
+      const dirOf = (it) => { const parts = String(it.Path || '').replace(/\/+$/, '').split('/'); return type === 'show' ? parts.pop() : parts[parts.length - 2]; };
+      target = (all.Items || []).find((it) => dirOf(it) === folder);
+    }
+    target = target || already;
+    if (!target) throw new HttpError(404, 'Jellyfin does not list this folder yet: sync first', 'jf_not_found');
+  } else {
+    if (already) return { id: already.Id, identified: false };
+    // only touch items Jellyfin left unmatched, whose name is exactly this title
+    target = found.find((it) => !(it.ProviderIds && it.ProviderIds.Tmdb) && names.includes(normTitle(it.Name)));
+    if (!target) return { id: null };
+  }
+  const search = await jfAdmin(req, 'POST', `/Items/RemoteSearch/${type === 'show' ? 'Series' : 'Movie'}`,
+    { ItemId: target.Id, SearchInfo: { Name: b.title, ProviderIds: { Tmdb: String(tmdb) } } });
+  const pick = (search || []).find((x) => x.ProviderIds && String(x.ProviderIds.Tmdb) === String(tmdb)) || (search || [])[0];
+  if (!pick) return { id: target.Id, identified: false };
+  await jfAdmin(req, 'POST', `/Items/RemoteSearch/Apply/${target.Id}?ReplaceAllImages=true`, pick);
+  if (b.force) await jfAdmin(req, 'POST', `/Items/${target.Id}/Refresh?Recursive=true&MetadataRefreshMode=FullRefresh&ImageRefreshMode=FullRefresh&ReplaceAllMetadata=true&ReplaceAllImages=true`);
+  console.log(`[jf] identified "${target.Name}" as tmdb ${tmdb}`);
+  return { id: target.Id, identified: true };
 }
 // One item (movie, series, season, episode). mode 'full' re-probes the files (new audio/subtitle files).
 async function jfRefresh(req, b) {
@@ -1354,8 +1398,9 @@ const routes = [
   ['GET', /^\/api\/jf\/libraries$/, (m, u, req) => jfLibraries(req)],
   ['POST', /^\/api\/jf\/scan$/, async (m, u, req) => jfScan(req, await readBody(req))],
   ['GET', /^\/api\/jf\/scan\/status$/, (m, u, req) => jfScanStatus(req)],
+  ['POST', /^\/api\/jf\/identify$/, async (m, u, req) => jfIdentify(req, await readBody(req))],
   ['POST', /^\/api\/jf\/refresh$/, async (m, u, req) => jfRefresh(req, await readBody(req))],
-  ['GET', /^\/api\/jf\/streams\/(movie|show)\/(\d+)$/, (m, u, req) => jfStreams(req, m[1], m[2])],
+  ['GET', /^\/api\/jf\/streams\/(movie|show)\/(\d+)$/, (m, u, req) => jfStreams(req, m[1], m[2], u.searchParams.get('q'))],
   ['GET', /^\/api\/progress$/, (m, u, req) => (req.kids ? { items: {} } : progress())],
   ['POST', /^\/api\/sync$/, body((b) => syncNow(b && b.scope))],
   ['GET', /^\/api\/sync\/attention$/, () => attention()],

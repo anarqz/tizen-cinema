@@ -1390,6 +1390,7 @@
         if (d.status !== 'missing') {
           var s = this.sync;
           b.push({ id: 'sync', label: (s.running || s.idle ? '⟳  ' : s.err ? '✗  ' : '✓  ') + t(s.key, s.p || {}) });
+          b.push({ id: 'fixmeta', label: (this.fixing ? '⟳  ' + t('fix.running') : '⚒  ' + t('fix.label')) });
         }
         return b;
       },
@@ -1502,6 +1503,17 @@
             Discover.refreshStatus(); self.d = null; self.busy = false; self.mount(self.el);
           }).catch(function (e) { self.busy = false; toast(e.message, 6000); });
         } else if (b.id === 'releases') pushOverlay(Releases(d, null, null, t('rel.title')));
+        else if (b.id === 'fixmeta' && !this.fixing) {
+          var redrawFix = function () { if (stack[stack.length - 1] === self && self.d) self.draw(); };
+          self.fixing = true; redrawFix();
+          api('/api/jf/identify', { type: d.type, tmdb: d.tmdb, title: d.title, originalTitle: d.originalTitle, force: true }).then(function (r) {
+            JF.forget(d.type, d.tmdb);
+            toast(r && r.identified ? t('fix.done') : t('fix.noMatch'), 6000);
+            self.loadJellyfin();
+          }).catch(function (e) {
+            toast(e.code === 'jf_admin' ? t('dl.noAdmin') : e.code === 'jf_not_found' ? t('fix.notFound') : t('pl.failed', { msg: e.message }), 7000);
+          }).then(function () { self.fixing = false; redrawFix(); });
+        }
         else if (b.id === 'sync') {
           withJellyfin(function () {
             var redraw = function () { if (stack[stack.length - 1] === self && self.d) self.draw(); };

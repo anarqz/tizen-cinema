@@ -105,6 +105,13 @@
         var items = r2.Items || [];
         return items.filter(match)[0] || items.filter(function (it) { return year && String(it.ProductionYear) === String(year); })[0];
       });
+    }).then(function (hit) {
+      if (hit || !title) return hit;
+      // Jellyfin may have left the folder unmatched (no TMDB id, wrong year): the server finds it by name
+      // and identifies it, so it is found by id from then on.
+      return srv('/api/jf/identify', { type: type, tmdb: tmdb, title: title }).then(function (r) {
+        return r && r.id ? JF.item(r.id) : null;
+      }).catch(function () { return null; });
     }).then(function (hit) { findCache[key] = hit || null; return findCache[key]; });
   };
 
