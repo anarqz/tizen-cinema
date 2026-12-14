@@ -29,7 +29,7 @@
   }
   function statusPill(st) { return st && st !== 'missing' && STATUS_DOT[st] ? '<span class="pill ' + st + '">' + t('status.' + st) + '</span>' : ''; }
   function certBox(c) { return c ? '<span class="cert">' + esc(c) + '</span>' : ''; }
-  function rowTitle(r) { return r.titleKey ? t(r.titleKey) : r.title; }
+  function rowTitle(r) { return r.titleKey ? t(r.titleKey) : r.title + (r.of ? ' · ' + t(r.of === 'show' ? 'nav.shows' : 'nav.movies') : ''); }
   function titleArt(it) { return it.logo ? '<img class="logo" src="' + esc(it.logo) + '">' : '<h1 class="logo-text">' + esc(it.title) + '</h1>'; }
   function loadingHtml(it) { return '<div class="loading-center">' + (it && (it.logo || it.title) ? titleArt(it) : '') + '<div class="ring"></div></div>'; }
   function typeLabel(type) { return type === 'show' ? t('common.show') : t('common.movie'); }
@@ -258,7 +258,7 @@
     userGen++;
     if (switched) closeOverlays();
     paintAvatar();
-    BROWSES.forEach(function (b) { b.rows = null; b.resume = null; b.r = 0; b.c = 0; b.cols = {}; b.dirty = false; b.seq++; });
+    BROWSES.forEach(function (b) { b.rows = null; b.resume = null; b.because = null; b.r = 0; b.c = 0; b.cols = {}; b.ty = 0; b.dirty = false; b.stale = false; b.seq++; });
     Search.reset && Search.reset();
     if (switched && current !== Settings) $('screen').innerHTML = '<div class="loading-center"><div class="ring"></div></div>';
     var gen = userGen;
@@ -286,9 +286,11 @@
   // page back exactly as the app draws it and redraw the screen underneath.
   function afterPlayer() {
     resetScroll();
-    if (stack.length) { var top = stack[stack.length - 1]; if (top.refresh) top.refresh(); else top.mount($('overlay')); }
-    else if (current && current.focus) current.focus();
-    Discover.loadResume();
+    if (stack.length) { var top = stack[stack.length - 1]; if (top.refresh) top.refresh(); else top.mount($('overlay')); Discover.loadResume(); }
+    else {
+      backToScreen();   // redraws the screen and reloads its "Continue watching"
+      BROWSES.forEach(function (b) { if (b !== current) b.loadResume(); });
+    }
   }
   function resetScroll() {
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -316,7 +318,8 @@
     if (kind === 'person' && target) pushOverlay(Person(target));
     if (kind === 'title' && target) openDetail(target);
   };
-  function playEpisode(d, season, episode, title) {
+  function playEpisode(d, season, episode, title, opts) {
+    opts = opts || {};
     withJellyfin(function () {
       toast(t('pl.opening'), 2000);
       JF.findByTmdb('show', d.tmdb, d.originalTitle || d.title, d.year).then(function (s) {
@@ -325,7 +328,7 @@
       }).then(function (ep) {
         if (!ep) throw new Error(t('pl.epNotInJf'));
         play({ itemId: ep.Id, title: d.title, logo: d.logo, backdrop: d.backdrop, type: 'show', tmdb: d.tmdb, season: season, episode: episode,
-               subtitle: t('ep.code', { s: season, e: episode }) + ' · ' + (title || ep.Name) });
+               subtitle: t('ep.code', { s: season, e: episode }) + ' · ' + (title || ep.Name), resume: !!opts.resume, fromStart: !!opts.fromStart });
       }).catch(function (e) { toast(e.message, 6000); });
     });
   }
@@ -369,10 +372,19 @@
   }
 
   // ── browse screens (Home, TV Shows, Movies) ─────────────────────────────────
-  function Browse(path, onlyType) { return {
-    rows: null, resume: null, r: 0, c: 0, cols: {}, dirty: false, seq: 0,
+  function Browse(path, onlyType, withBecause) { return {
+    rows: null, resume: null, because: null, r: 0, c: 0, cols: {}, dirty: false, stale: false, seq: 0, ty: 0,
+    // Back on this screen (overlay closed, player closed, tab chosen): draw it again from its data, so what is on
+    // screen always matches what OK opens; data marked stale (a title was added) is fetched again quietly.
+    reshow: function () {
+      if (!this.rows) return this.mount(this.el || $('screen'));
+      this.draw();
+      if (this.stale) this.reloadDownloads();
+      this.loadResume();
+    },
     mount: function (el) {
       this.el = el;
+      if (this.rows) { this.draw(); if (this.stale) this.reloadDownloads(); return; }
       if (!this.rows) {
         el.innerHTML = '<div class="loading-center"><div class="ring"></div></div>';
         var self = this;
@@ -381,12 +393,55 @@
           if (d.errors && d.errors.length) toast(d.errors[0], 6000);
           if (current === self) self.draw();
         }).catch(function (e) { el.innerHTML = '<div class="spinner">' + esc(t('common.error', { msg: e.message })) + '</div>'; });
-        this.loadResume();
+        this.loadResume(); this.loadBecause();
         return;
       }
-      this.draw();
     },
-    allRows: function () { return this.resume && this.resume.items.length ? [this.resume].concat(this.rows || []) : (this.rows || []); },
+    allRows: function () {
+      var rows = (this.rows || []).slice();
+      // "Because you watched…" rows go after the first three rows of the screen
+      if (this.because && this.because.length) rows.splice.apply(rows, [Math.min(3, rows.length), 0].concat(this.because));
+      return this.resume && this.resume.items.length ? [this.resume].concat(rows) : rows;
+    },
+    // Rows appear or vanish above the focus (resume, because): keep the focus on the same row.
+    keepRow: function (change) {
+      var before = this.allRows()[this.r], id = before && before.id;
+      change();
+      var rows = this.allRows();
+      for (var i = 0; i < rows.length; i++) if (rows[i].id === id) { this.r = i; return; }
+      this.r = Math.min(this.r, Math.max(0, rows.length - 1));
+    },
+    // Two titles the profile watched recently (a different pick each time Home loads): TMDB recommendations for each.
+    loadBecause: function () {
+      var self = this;
+      if (!withBecause || !JF.signedIn()) return;
+      var gen = userGen;
+      JF.recentlyWatched().then(function (items) {
+        var seriesIds = items.filter(function (i) { return i.SeriesId; }).map(function (i) { return i.SeriesId; });
+        return JF.providerIds(seriesIds).then(function (prov) {
+          var seen = {}, seeds = [];
+          items.forEach(function (it) {
+            var isEp = it.Type === 'Episode', pid = isEp ? (prov[it.SeriesId] || {}) : (it.ProviderIds || {});
+            var tmdb = Number(pid.Tmdb || pid.tmdb), type = isEp ? 'show' : 'movie';
+            if (!tmdb || seen[type + tmdb]) return;
+            seen[type + tmdb] = 1; seeds.push({ type: type, tmdb: tmdb, title: isEp ? it.SeriesName : it.Name });
+          });
+          seeds = seeds.slice(0, 10).filter(function (x) { return kidsOk(x) || !kidsMode; });
+          var pick = [];
+          while (seeds.length && pick.length < 2) pick.push(seeds.splice(Math.floor(Math.random() * Math.min(seeds.length, 6)), 1)[0]);
+          return Promise.all(pick.map(function (x) {
+            return api('/api/because/' + x.type + '/' + x.tmdb).then(function (r) {
+              return r.items && r.items.length ? { id: r.id, title: t('row.because', { t: x.title }), items: r.items.filter(kidsOk) } : null;
+            }).catch(function () { return null; });
+          }));
+        });
+      }).then(function (rows) {
+        if (gen !== userGen) return;
+        rows = rows.filter(function (r) { return r && r.items.length; });
+        self.keepRow(function () { self.because = rows; });
+        if (current === self && self.rows && !overlayOpen()) self.draw(); else if (self.rows) self.dirty = true;
+      }).catch(function () { /* not fatal */ });
+    },
     // "Continue watching" straight from the Jellyfin server (current profile).
     loadResume: function () {
       var self = this;
@@ -413,21 +468,23 @@
         if (stale()) return;
         if (onlyType) cards = cards.filter(function (c) { return c.type === onlyType; });
         cards = cards.filter(kidsOk);
-        var had = !!(self.resume && self.resume.items.length);
-        self.resume = { id: 'resume', kind: 'resume', titleKey: 'row.continue', items: cards };
-        if (!had && cards.length && self.rows && self.r > 0) self.r++;
+        self.keepRow(function () { self.resume = { id: 'resume', kind: 'resume', titleKey: 'row.continue', items: cards }; });
         // Not visible right now: redraw when it is, so the cards on screen always match the data.
         if (current === self && self.rows && !overlayOpen()) self.draw(); else if (self.rows) self.dirty = true;
       }).catch(function () { /* not fatal */ });
     },
+    stripX: function (row, c) { return -Math.max(0, c - 1) * (row.kind === 'top10' ? 340 : 370); },
     draw: function () {
       this.dirty = false;
-      var h = '<div class="billboard" id="billboard"></div><div class="rows"><div class="rows-inner" id="rowsInner">';
+      var self = this, all = this.allRows();
+      this.r = Math.max(0, Math.min(this.r, all.length - 1));
+      var h = '<div class="billboard" id="billboard"></div><div class="rows"><div class="rows-inner" id="rowsInner" style="transform:translateY(' + this.ty + 'px)">';
       // Images load on demand (see loadNear): hundreds of decoded backdrops at once exhaust older TVs and none show.
       var lazy = function (html, ri, ci) { return ri < 4 && ci < 10 ? html : html.replace(' data-bg="', ' data-lz="').replace(' src="', ' data-lzsrc="'); };
-      this.allRows().forEach(function (row, ri) {
+      all.forEach(function (row, ri) {
         var cards = row.items.map(function (it, ci) { return lazy(row.kind === 'top10' ? topCard(it, ci) : landCard(it), ri, ci); }).join('');
-        h += '<div class="row' + (row.kind === 'top10' ? ' top10' : '') + '"><h2>' + esc(rowTitle(row)) + '</h2><div class="strip">' + cards + '</div></div>';
+        var c = ri === self.r ? self.c : (self.cols[row.id] || 0);
+        h += '<div class="row' + (row.kind === 'top10' ? ' top10' : '') + '"><h2>' + esc(rowTitle(row)) + '</h2><div class="strip" style="transform:translateX(' + self.stripX(row, c) + 'px)">' + cards + '</div></div>';
       });
       this.el.innerHTML = h + '</div></div>';
       this.focus();
@@ -454,7 +511,10 @@
       if (this.dirty && this.el) return this.draw();
       var rows = this.allRows(); if (!rows.length) return;
       var inner = $('rowsInner'); if (!inner) return;
-      this.r = Math.min(this.r, rows.length - 1);
+      this.r = Math.max(0, Math.min(this.r, rows.length - 1));
+      this.c = Math.max(0, Math.min(this.c, rows[this.r].items.length - 1));
+      var rowEls = this.el.querySelectorAll('.row');
+      if (rowEls.length !== rows.length) return this.draw();   // the page on screen is not this data: redraw
       var prev = this.el.querySelectorAll('.focus'); for (var p = 0; p < prev.length; p++) prev[p].classList.remove('focus');
       var rowEl = this.el.querySelectorAll('.row')[this.r], strip = rowEl.querySelector('.strip');
       var top10 = rows[this.r].kind === 'top10';
@@ -463,8 +523,9 @@
         cells[this.c].classList.add('focus');
         if (top10) cells[this.c].querySelector('.card').classList.add('focus');
       }
-      inner.style.transform = 'translateY(' + (-rowEl.offsetTop) + 'px)';
-      strip.style.transform = 'translateX(' + (-Math.max(0, this.c - 1) * (top10 ? 340 : 370)) + 'px)';
+      this.ty = -rowEl.offsetTop;
+      inner.style.transform = 'translateY(' + this.ty + 'px)';
+      strip.style.transform = 'translateX(' + this.stripX(rows[this.r], this.c) + 'px)';
       this.loadNear(rows);
       var it = this.item(); if (!it) return;
       setBackdrop(it.backdrop);
@@ -473,6 +534,7 @@
         titleArt(it) + '<div class="meta">' + meta + '</div><div class="overview">' + esc(it.overview || '') + '</div>';
     },
     key: function (k) {
+      if (!this.rows) return k !== K.LEFT;   // still loading: only LEFT (to the menu) does anything
       var rows = this.allRows(); if (!rows.length) return false;
       var n = rows[this.r].items.length;
       if (k === K.LEFT) { if (this.c === 0) return false; this.c--; }
@@ -494,13 +556,16 @@
       else return false;
       this.focus(); return true;
     },
-    refreshStatus: function () { this.rows = null; },
-    reloadDownloads: function () {   // a download finished: fresh statuses without the loading screen
-      var self = this;
-      api(path).then(function (d) { self.rows = d.rows; if (current === self && !overlayOpen()) self.draw(); else self.dirty = true; }).catch(function () {});
+    refreshStatus: function () { this.stale = true; },
+    reloadDownloads: function () {   // a download finished or a title was added: fresh data without the loading screen
+      var self = this; this.stale = false;
+      api(path).then(function (d) {
+        self.keepRow(function () { self.rows = d.rows; });
+        if (current === self && !overlayOpen()) self.draw(); else self.dirty = true;
+      }).catch(function () { self.stale = true; });
     }
   }; }
-  var Home = Browse('/api/home'), Shows = Browse('/api/browse/show', 'show'), Movies = Browse('/api/browse/movie', 'movie');
+  var Home = Browse('/api/home', null, true), Shows = Browse('/api/browse/show', 'show'), Movies = Browse('/api/browse/movie', 'movie');
   var BROWSES = [Home, Shows, Movies];
   // Every 10 s, while the visible screen shows a downloading card: patch progress in place; when one
   // finishes (no longer in the queue) the screen reloads to show its new status.
@@ -1274,7 +1339,19 @@
   function popOverlay() {
     var o = stack.pop(); if (o && o.unmount) o.unmount();
     if (stack.length) stack[stack.length - 1].mount($('overlay'));
-    else { $('overlay').classList.add('hidden'); $('overlay').innerHTML = ''; if (current && current.focus) current.focus(); }
+    else { $('overlay').classList.add('hidden'); $('overlay').innerHTML = ''; backToScreen(); }
+  }
+  function backToScreen() {
+    resetScroll();
+    if (current && current.reshow) current.reshow(); else if (current && current.focus) current.focus();
+  }
+  // Slide a horizontal strip so its item #idx has `lead` items before it on screen. Positions come from the
+  // items themselves (any width, any margin), so the strip never drifts or jumps back.
+  function stripTo(strip, idx, lead) {
+    if (!strip) return;
+    var items = strip.children, anchor = items[Math.max(0, idx - lead)];
+    var x = anchor ? anchor.offsetLeft - items[0].offsetLeft : 0;
+    strip.style.transform = 'translateX(' + (-x) + 'px)';
   }
   function openDetail(card) { if (card && card.tmdb) pushOverlay(Detail(card)); }
 
@@ -1358,7 +1435,10 @@
         if (!d || !JF.signedIn() || d.status === 'missing') return;
         JF.findByTmdb(d.type, d.tmdb, d.originalTitle || d.title, d.year).then(function (it) {
           if (!it) return null;
-          if (d.type === 'movie') return { item: it, label: it.UserData && it.UserData.PlaybackPositionTicks ? t('title.continue') : t('title.watch') };
+          if (d.type === 'movie') {
+            var ud = it.UserData || {};
+            return { item: it, label: ud.PlaybackPositionTicks ? t('ep.continueFrom', { t: U.clock(ud.PlaybackPositionTicks / 10000) }) : ud.Played ? t('title.watchAgain') : t('title.watch') };
+          }
           return JF.nextUp(it.Id).then(function (ep) {
             if (!ep) return JF.episodes(it.Id).then(function (eps) { return eps[0] ? { item: eps[0], label: t('title.watchEp', { s: eps[0].ParentIndexNumber, e: eps[0].IndexNumber }) } : null; });
             var resumed = ep.UserData && ep.UserData.PlaybackPositionTicks;
@@ -1378,7 +1458,11 @@
       buttons: function () {
         var d = this.d, b = [];
         if (d.status !== 'missing') {
-          if (this.jf) b.push({ id: 'play', label: '▶  ' + this.jf.label, primary: true });
+          if (this.jf) {
+            b.push({ id: 'play', label: '▶  ' + this.jf.label, primary: true });
+            var ud = this.jf.item.UserData || {};
+            if (ud.PlaybackPositionTicks) b.push({ id: 'restart', label: '↺  ' + t('title.fromStart') });
+          }
           else if (!JF.signedIn()) b.push({ id: 'signin', label: '▶  ' + t('title.watch'), primary: true });
         }
         if (d.trailerYouTubeId) b.push({ id: 'trailer', label: '▷  ' + t('title.trailer') });
@@ -1461,10 +1545,7 @@
           var strip0 = $('actStrip'), view = strip0.parentNode.offsetWidth;
           strip0.style.transform = 'translateX(' + (-Math.max(0, target.offsetLeft + target.offsetWidth + 40 - view)) + 'px)';
         }
-        if (name !== 'hero') {
-          var strip = secEl.querySelector('.tp-strip'), w = target ? target.offsetWidth + 20 : 0;
-          strip.style.transform = 'translateX(' + (-Math.max(0, idx - 2) * w) + 'px)';
-        }
+        if (name !== 'hero') stripTo(secEl.querySelector('.tp-strip'), idx, 2);
         $('tpInner').style.transform = 'translateY(' + (name === 'hero' ? 0 : -(secEl.offsetTop - 120)) + 'px)';
         this.el.querySelector('.backdrop').classList.toggle('dim', name !== 'hero');
       },
@@ -1488,12 +1569,12 @@
         if (name === 'recs') return openDetail(d.recommendations[i]);
         if (name === 'cast') return pushOverlay(Person(d.people[i]));
         var b = this.buttons()[i]; if (!b) return;
-        if (b.id === 'play') {
+        if (b.id === 'play' || b.id === 'restart') {
           var it = this.jf.item, isEp = it.Type === 'Episode';
           play({ itemId: it.Id, title: d.title, logo: d.logo, backdrop: d.backdrop, type: d.type, tmdb: d.tmdb,
                  season: isEp ? it.ParentIndexNumber : null, episode: isEp ? it.IndexNumber : null,
                  subtitle: isEp ? t('ep.code', { s: it.ParentIndexNumber, e: it.IndexNumber }) + ' · ' + it.Name : null,
-                 rating: d.certification || it.OfficialRating || null, resume: true });
+                 rating: d.certification || it.OfficialRating || null, resume: b.id === 'play', fromStart: b.id === 'restart' });
         } else if (b.id === 'signin') withJellyfin(function () { self.loadJellyfin(); });
         else if (b.id === 'trailer') pushOverlay(Trailer(d));
         else if (b.id === 'add' && !this.busy) {
@@ -1560,7 +1641,7 @@
         var secEl = this.el.querySelector('[data-sec="' + this.sec + '"]'); if (!secEl) return;
         var cards = secEl.querySelectorAll('.tp-strip > .card'), c = cards[this.idx[this.sec]];
         if (c) c.classList.add('focus');
-        secEl.querySelector('.tp-strip').style.transform = 'translateX(' + (-Math.max(0, this.idx[this.sec] - 2) * 372) + 'px)';
+        stripTo(secEl.querySelector('.tp-strip'), this.idx[this.sec], 2);
         $('tpInner').style.transform = 'translateY(' + (this.sec === 0 ? 0 : -(secEl.offsetTop - 160)) + 'px)';
       },
       key: function (k) {
@@ -1579,13 +1660,13 @@
   var EP_CLS = { downloaded: 'library', downloading: 'downloading', blocked: 'blocked', missing: 'wanted', unaired: 'missing', unmonitored: 'missing' };
   function Season(d, n) {
     return {
-      data: null, zone: 'list', i: 0, a: 0, h: 0, timer: null,
+      data: null, zone: 'list', i: 0, a: 0, h: 0, timer: null, seen: {},
       mount: function (el) {
         this.el = el; var self = this;
         el.innerHTML = '<div class="backdrop dim" data-bg="' + esc(d.backdrop || '') + '"></div><div class="scrim"></div>' +
           '<div id="seasonBody"><div class="ep-head">' + titleArt(d) + '<span class="summary">' + t('title.season', { n: n }) + '</span></div></div>';
         if (this.data) this.draw();
-        this.load();
+        this.load(); this.loadSeen();
         clearInterval(this.timer);
         this.timer = setInterval(function () {
           if (stack[stack.length - 1] === self && !Player.active && self.data && self.data.episodes.some(function (e) { return e.status === 'downloading'; })) self.load();
@@ -1600,6 +1681,28 @@
         }).catch(function (e) { toast(e.message, 6000); });
       },
       ep: function () { return this.data && this.data.episodes[this.i]; },
+      // Watched / stopped-at for each episode of this season, for the current profile (Jellyfin).
+      loadSeen: function () {
+        var self = this;
+        if (!JF.signedIn()) return;
+        JF.findByTmdb('show', d.tmdb, d.originalTitle || d.title, d.year).then(function (series) {
+          if (!series) return null;
+          return JF.seasons(series.Id).then(function (ss) {
+            var se = ss.filter(function (x) { return x.IndexNumber === Number(n); })[0];
+            return se ? JF.seasonEpisodes(series.Id, se.Id) : [];
+          });
+        }).then(function (eps) {
+          if (!eps) return;
+          var seen = {};
+          eps.forEach(function (e) {
+            var u = e.UserData || {};
+            seen[e.IndexNumber] = { played: !!u.Played, pos: u.PlaybackPositionTicks ? u.PlaybackPositionTicks / 10000 : 0,
+              pct: Math.round(u.PlayedPercentage || 0) };
+          });
+          self.seen = seen;
+          if (stack[stack.length - 1] === self && self.data) self.draw();
+        }).catch(function () { /* no marks */ });
+      },
       sync: { key: 'sync.season', p: null, running: false, err: false, idle: true },
       head: function () {
         if (kidsMode || (this.data && this.data.jellyfinOnly)) return [];
@@ -1610,7 +1713,13 @@
       actions: function (e) {
         if (!e) return [];
         var a = [];
-        if (e.status === 'downloaded') a.push({ id: 'play', label: '▶  ' + t('title.watch'), primary: true });
+        if (e.status === 'downloaded') {
+          var w = this.seen[e.number];
+          if (w && w.pos) {
+            a.push({ id: 'play', resume: true, label: '▶  ' + t('ep.continueFrom', { t: U.clock(w.pos) }), primary: true });
+            a.push({ id: 'restart', label: '↺  ' + t('title.fromStart') });
+          } else a.push({ id: 'play', label: '▶  ' + (w && w.played ? t('title.watchAgain') : t('title.watch')), primary: true });
+        }
         if (kidsMode || this.data.jellyfinOnly) return a;
         if (e.status === 'blocked') a.push({ id: 'fixImport', label: t('season.fixImport'), primary: true });
         if (e.status === 'missing') a.push({ id: 'auto', label: t('season.searchAuto'), primary: true });
@@ -1621,12 +1730,15 @@
       draw: function () {
         var eps = this.data.episodes;
         var have = eps.filter(function (e) { return e.status === 'downloaded'; }).length;
+        var seen = this.seen;
         var list = eps.map(function (e) {
+          var w = seen[e.number], mark = w && w.pos ? '<div class="ep-prog"><i style="width:' + Math.max(3, w.pct) + '%"></i></div>' : '';
+          var seenPill = w && w.played && !w.pos ? '<span class="pill seen">✓ ' + t('ep.seen') + '</span>' : '';
           var extra = e.status === 'downloading' && e.progress != null ? ' ' + e.progress + '%' : (e.status === 'unaired' ? ' ' + fmtDate(e.airDate) : '');
           var subsWarn = e.missingSubtitles && e.missingSubtitles.length ? '<span class="pill wanted">' + t('season.noSubs') + '</span>' : '';
-          return '<div class="li ep"><div class="thumb" data-bg="' + esc(e.still || '') + '"></div><div class="grow"><div class="t">' + e.number + '. ' + esc(e.title) + '</div>' +
+          return '<div class="li ep' + (w && w.played && !w.pos ? ' watched' : '') + '"><div class="thumb" data-bg="' + esc(e.still || '') + '">' + mark + '</div><div class="grow"><div class="t">' + e.number + '. ' + esc(e.title) + '</div>' +
             '<div class="s">' + (e.runtime ? t('common.min', { n: e.runtime }) + ' · ' : '') + esc(fmtDate(e.airDate)) + '</div></div>' +
-            subsWarn + '<span class="pill ' + EP_CLS[e.status] + '">' + t('ep.' + e.status) + extra + '</span></div>';
+            seenPill + subsWarn + '<span class="pill ' + EP_CLS[e.status] + '">' + t('ep.' + e.status) + extra + '</span></div>';
         }).join('');
         var head = this.head().map(function (b, i) { return '<div class="btn small" data-h="' + i + '">' + esc(b.label) + '</div>'; }).join('');
         $('seasonBody').innerHTML = '<div class="ep-head">' + titleArt(d) + '<span class="summary">' + t('season.summary', { n: n, have: have, total: eps.length }) + '</span>' + head + '</div>' +
@@ -1652,6 +1764,8 @@
           '<h2>' + e.number + '. ' + esc(e.title) + '</h2>' +
           '<div class="meta"><span class="pill ' + EP_CLS[e.status] + '">' + t('ep.' + e.status) + '</span><span>' + (e.airDate ? (e.status === 'unaired' ? t('season.premieres', { d: fmtDate(e.airDate) }) : fmtDate(e.airDate)) : '') + '</span>' +
           (e.runtime ? '<span>' + t('common.min', { n: e.runtime }) + '</span>' : '') + '</div>' +
+          (this.seen[e.number] && (this.seen[e.number].pos || this.seen[e.number].played) ? '<div class="ep-line ep-seen">' + (this.seen[e.number].pos
+            ? esc(t('ep.stoppedAt', { t: U.clock(this.seen[e.number].pos), p: this.seen[e.number].pct })) : '✓ ' + esc(t('ep.seen'))) + '</div>' : '') +
           '<div class="overview">' + esc(e.overview || t('season.noOverview')) + '</div>' + file + subs + blocked + prog +
           '<div class="ep-actions">' + (acts || '<span class="hint">' + t('season.nothing') + '</span>') + '</div>';
       },
@@ -1691,7 +1805,7 @@
       run: function (b) {
         var self = this, e = this.ep(), sid = this.data.seriesId;
         if (!b) return;
-        if (b.id === 'play') return playEpisode(d, n, e.number, e.title);
+        if (b.id === 'play' || b.id === 'restart') return playEpisode(d, n, e.number, e.title, { resume: !!b.resume, fromStart: b.id === 'restart' });
         if (b.id === 'seasonSync') {
           var expected = this.data.episodes.filter(function (x) { return x.status === 'downloaded'; }).length;
           return withJellyfin(function () {
@@ -1775,13 +1889,116 @@
   }
 
   // ── rail + key routing ─────────────────────────────────────────────────────
+  // ── Sync library (rail): Jellyfin "refresh metadata" on Movies + TV Shows, with its progress ──
+  function LibSync() {
+    return {
+      state: 'idle', libs: null, timer: null, started: 0, sawActive: false, err: null,
+      mount: function (el) {
+        var self = this; this.el = el; this.draw(); this.poll();
+        clearInterval(this.timer); this.timer = setInterval(function () { self.poll(); }, 2000);
+      },
+      unmount: function () { clearInterval(this.timer); },
+      errText: function (e) { return e.code === 'jf_admin' ? t('dl.noAdmin') : e.code === 'jf_key_invalid' ? t('dl.badKey') : e.message; },
+      poll: function () {
+        var self = this;
+        api('/api/jf/libraries').then(function (libs) {
+          self.libs = (libs || []).filter(function (l) { return l.type === 'movies' || l.type === 'tvshows'; });
+          var active = self.libs.some(function (l) { return l.active; });
+          if (active) { self.sawActive = true; if (self.state === 'idle' || self.state === 'done') self.state = 'running'; }
+          if (self.state === 'running' && !active && (self.sawActive || Date.now() - self.started > 15000)) {
+            self.state = 'done'; Discover.refreshStatus();
+          }
+          if (stack[stack.length - 1] === self) self.draw();
+        }).catch(function (e) { self.err = self.errText(e); if (stack[stack.length - 1] === self) self.draw(); });
+      },
+      start: function () {
+        var self = this;
+        if (this.state === 'starting' || this.state === 'running') return;
+        this.state = 'starting'; this.err = null; this.sawActive = false; this.started = Date.now(); this.draw();
+        api('/api/jf/scan', { scope: 'library' }).then(function () { self.state = 'running'; self.poll(); })
+          .catch(function (e) { self.state = 'idle'; self.err = self.errText(e); self.draw(); });
+      },
+      draw: function () {
+        var self = this, overall = 0, n = 0;
+        // one line per kind (all Movies libraries together, all TV Shows libraries together)
+        var libs = this.libs ? ['movies', 'tvshows'].map(function (type) {
+          var of = self.libs.filter(function (l) { return l.type === type; }); if (!of.length) return '';
+          var act = of.filter(function (l) { return l.active; });
+          var pct = act.length ? Math.round(act.reduce(function (a, l) { return a + l.percent; }, 0) / act.length) : (self.state === 'done' ? 100 : 0);
+          overall += pct; n++;
+          return '<div class="ls-lib"><div class="ls-name">' + esc(type === 'movies' ? t('nav.movies') : t('nav.shows')) + '</div>' +
+            '<div class="bar"><i style="width:' + pct + '%"></i></div><div class="ls-st">' + (act.length ? t('ls.running', { p: pct }) : t('ls.idle')) + '</div></div>';
+        }).join('') : '';
+        var status = this.err ? '<div class="ls-err">' + esc(this.err) + '</div>'
+          : this.state === 'starting' ? '<div class="ls-msg">' + t('ls.starting') + '</div>'
+          : this.state === 'running' ? '<div class="ls-msg">' + t('ls.running', { p: n ? Math.round(overall / n) : 0 }) + '<br><small>' + t('ls.wait') + '</small></div>'
+          : this.state === 'done' ? '<div class="ls-msg ok">✓ ' + t('ls.done') + '</div>' : '';
+        var busy = this.state === 'starting' || this.state === 'running';
+        this.el.innerHTML = '<div class="scrim solid"></div><div class="ls-box"><h1>' + t('ls.title') + '</h1><p>' + t('ls.text') + '</p>' +
+          '<div class="ls-libs">' + (libs || (this.err ? '' : '<div class="ring"></div>')) + '</div>' + status +
+          '<div class="btn primary' + (busy ? ' off' : ' focus') + '">' + (busy ? '⟳  ' + t('ls.running', { p: n ? Math.round(overall / n) : 0 }) : (this.state === 'done' ? '⟳  ' + t('ls.again') : '⟳  ' + t('ls.start'))) + '</div></div>';
+      },
+      key: function (k) { if (k === K.ENTER) this.start(); }
+    };
+  }
+
+  // ── hold BACK for 3 s: straight to Home, freshly loaded ─────────────────────
+  // Works with remotes that repeat the key while held and with those that only send keyup on release.
+  var hold = { start: 0, last: 0, repeats: 0, timer: null, keyupSeen: false, mute: false };
+  function holdBegin(e) {   // true: this keydown is a repeat of a held key (ignore it)
+    var now = Date.now();
+    // Went home and the key is still down: its repeats do nothing until it is released.
+    if (hold.mute) { if (e.repeat || now - hold.last < 500) { hold.last = now; return true; } hold.mute = false; }
+    // A repeat: flagged as one, or (remotes that send keyup) no release yet, or (the others) back-to-back events.
+    var repeat = hold.start && (e.repeat || hold.keyupSeen || now - hold.last < 180);
+    if (repeat) { hold.repeats++; hold.last = now; return true; }
+    hold.start = now; hold.last = now; hold.repeats = 0;
+    clearInterval(hold.timer); hold.timer = setInterval(holdTick, 50);
+    return false;
+  }
+  function holdEnd() {
+    clearInterval(hold.timer); hold.start = 0;
+    var el = $('holdRing'); if (el) el.classList.remove('show');
+  }
+  function holdTick() {
+    var now = Date.now(), held = now - hold.start;
+    var armed = hold.keyupSeen || hold.repeats > 0;
+    if (!armed && held > 800) return holdEnd();                            // can't tell it is held: do nothing
+    if (!hold.keyupSeen && hold.repeats > 0 && now - hold.last > 500) return holdEnd();   // repeats stopped: released
+    if (!armed || held < 400 || Player.active) return;
+    var el = $('holdRing');
+    if (!el) {
+      el = document.createElement('div'); el.id = 'holdRing'; el.className = 'hold-ring';
+      el.innerHTML = '<svg viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="42"/><circle class="fg" cx="50" cy="50" r="42"/></svg>' +
+        '<div class="hold-ico">⌂</div><div class="hold-t"></div>';
+      document.body.appendChild(el);
+    }
+    el.querySelector('.hold-t').innerHTML = '<span>' + esc(t('hold.home')) + '</span>';
+    el.classList.add('show');
+    var p = Math.min(1, (held - 400) / 2600);
+    el.querySelector('.fg').style.strokeDashoffset = String(264 * (1 - p));
+    if (p >= 1) { holdEnd(); hold.mute = true; hold.last = Date.now(); goHome(); }
+  }
+  function goHome() {
+    closeOverlays();
+    focusArea = 'content';
+    Home.r = 0; Home.c = 0; Home.cols = {}; Home.ty = 0; Home.stale = true;
+    showTab(ORDER.indexOf('discover'));
+    Home.loadResume(); Home.loadBecause();
+  }
+  document.addEventListener('keyup', function (e) {
+    if (e.keyCode !== K.BACK && e.keyCode !== K.ESC) return;
+    hold.mute = false;
+    if (hold.start) { hold.keyupSeen = true; holdEnd(); }
+  });
+
   var SCREENS = { discover: Home, shows: Shows, movies: Movies, search: Search, downloads: Downloads, upcoming: Upcoming, settings: Settings };
-  var ORDER = ['profile', 'discover', 'shows', 'movies', 'search', 'downloads', 'upcoming', 'settings'];
+  var ORDER = ['profile', 'discover', 'shows', 'movies', 'search', 'downloads', 'upcoming', 'settings', 'synclib'];
   var tab = 1, railFocus = 1, current = null, focusArea = 'content';
 
   function paintRailLabels() {
     var map = { profile: 'nav.profile', discover: 'nav.home', shows: 'nav.shows', movies: 'nav.movies', search: 'nav.search',
-                downloads: 'nav.downloads', upcoming: 'nav.upcoming', settings: 'nav.settings' };
+                downloads: 'nav.downloads', upcoming: 'nav.upcoming', settings: 'nav.settings', synclib: 'nav.synclib' };
     var items = document.querySelectorAll('.rail-item');
     for (var n = 0; n < items.length; n++) {
       var k = items[n].getAttribute('data-tab'), span = items[n].querySelector('span');
@@ -1794,7 +2011,7 @@
     el.textContent = img ? '' : (s ? s.userName.charAt(0).toUpperCase() : '?');
     paintRailLabels();
   }
-  function railHidden(i) { return kidsMode && (ORDER[i] === 'downloads' || ORDER[i] === 'upcoming'); }
+  function railHidden(i) { return kidsMode && (ORDER[i] === 'downloads' || ORDER[i] === 'upcoming' || ORDER[i] === 'synclib'); }
   function paintRail() {
     var items = document.querySelectorAll('.rail-item');
     for (var h = 0; h < items.length; h++) items[h].classList.toggle('hidden', railHidden(h));
@@ -1822,6 +2039,7 @@
     if (k === K.UP || k === K.DOWN || k === K.LEFT || k === K.RIGHT) e.preventDefault();
     if (k === K.BACK || k === K.ESC) {
       e.preventDefault();
+      if (holdBegin(e)) return;   // held down: the ring takes over (see holdTick)
       if (overlayOpen()) { var top = stack[stack.length - 1]; if (top.back && top.back()) return; return popOverlay(); }
       if (focusArea === 'content') return setArea('rail');
       try { tizen.application.getCurrentApplication().exit(); } catch (x) { /* desktop preview */ }
@@ -1837,6 +2055,7 @@
       }
       else if (k === K.RIGHT || k === K.ENTER) {
         if (ORDER[railFocus] === 'profile') { if (k === K.ENTER) pushOverlay(Profiles(null, true)); return; }
+        if (ORDER[railFocus] === 'synclib') { if (k === K.ENTER) withJellyfin(function () { pushOverlay(LibSync()); }); return; }
         focusArea = 'content'; if (railFocus !== tab) showTab(railFocus); else setArea('content');
       }
       return;

@@ -139,7 +139,13 @@
     return req('GET', '/Users/' + uid() + '/Items/Resume?Limit=15&Recursive=true&MediaTypes=Video&Fields=ProviderIds,Overview')
       .then(function (r) { return r.Items || []; });
   };
+  // What the profile finished most recently (movies and episodes), newest first.
+  JF.recentlyWatched = function () {
+    return req('GET', '/Users/' + uid() + '/Items?Recursive=true&IncludeItemTypes=Movie,Episode&Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Limit=40&Fields=ProviderIds')
+      .then(function (r) { return r.Items || []; });
+  };
   JF.providerIds = function (ids) {
+    ids = ids.filter(function (x, i) { return ids.indexOf(x) === i; });
     if (!ids.length) return Promise.resolve({});
     return req('GET', '/Users/' + uid() + '/Items?Ids=' + ids.join(',') + '&Fields=ProviderIds').then(function (r) {
       var out = {}; (r.Items || []).forEach(function (it) { out[it.Id] = it.ProviderIds || {}; }); return out;
@@ -162,7 +168,7 @@
     return req('GET', '/Shows/' + seriesId + '/Seasons?UserId=' + uid()).then(function (r) { return r.Items || []; });
   };
   JF.seasonEpisodes = function (seriesId, seasonId) {
-    return req('GET', '/Shows/' + seriesId + '/Episodes?UserId=' + uid() + '&SeasonId=' + seasonId + '&Fields=Path')
+    return req('GET', '/Shows/' + seriesId + '/Episodes?UserId=' + uid() + '&SeasonId=' + seasonId + '&Fields=Path&EnableUserData=true')
       .then(function (r) { return (r.Items || []).filter(function (e) { return e.LocationType !== 'Virtual'; }); });
   };
   JF.segments = function (id) {

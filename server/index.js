@@ -209,8 +209,8 @@ async function withStatus(cards) {
 }
 
 // Rows: { id, titleKey | title, kind?, items }. "watchers" lets the TV render "1.2k watching".
-async function traktRow(id, titleKey, p, type, withWatchers) {
-  const list = await cached(`trakt:${p}`, DAY, () => trakt(p));
+async function traktRow(id, titleKey, p, type, withWatchers, ttl) {
+  const list = await cached(`trakt:${p}`, ttl || DAY, () => trakt(p));
   const cards = await mapLimit(list.slice(0, 20), 6, (x) => {
     const o = x.show || x.movie || x; const t = o.ids && o.ids.tmdb;
     if (!t) return null;
@@ -234,15 +234,71 @@ async function withStatusRows(snap) {
   return { ...snap, rows: snap.rows.map((r) => ({ ...r, items: r.items.map((c) => ({ ...c, ...statusOf(lib, c.type, c) })) })) };
 }
 
-async function home() { return withStatusRows(await cached(`home:${lang()}`, DAY, buildHome)); }
-async function buildHome() {
-  return finishRows(await settle([
+// Home changes through the day and from one day to the next:
+// - "Watching right now" (Trakt live watchers, movies + shows) refreshes every 30 minutes;
+// - every day a different set of genre rows, a "hidden gems" row and the order of the discovery rows;
+// - the library's newest additions (5-minute cache, like the browse screens).
+const dayNo = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 60e3) / DAY);
+function seeded(seed) { let x = seed % 2147483647 || 1; return () => (x = (x * 16807) % 2147483647) / 2147483647; }
+function shuffled(arr, rnd) { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+async function watchingNow() {
+  return cached(`watching:${lang()}`, 30 * 60e3, async () => {
+    const [shows, movies] = await Promise.all([
+      cached('trakt:/shows/trending?limit=20#now', 30 * 60e3, () => trakt('/shows/trending?limit=20')),
+      cached('trakt:/movies/trending?limit=20#now', 30 * 60e3, () => trakt('/movies/trending?limit=20'))]);
+    const all = shows.map((x) => ({ x, type: 'show', o: x.show })).concat(movies.map((x) => ({ x, type: 'movie', o: x.movie })))
+      .filter((e) => e.o && e.o.ids && e.o.ids.tmdb).sort((a, b) => (b.x.watchers || 0) - (a.x.watchers || 0)).slice(0, 20);
+    const cards = await mapLimit(all, 6, (e) => cardFromTmdb(e.type, e.o.ids.tmdb, { tvdb: e.o.ids.tvdb, imdb: e.o.ids.imdb, meta: { watchers: e.x.watchers } }));
+    return { id: 'watching-now', titleKey: 'row.watchingNow', items: cards.filter(Boolean) };
+  });
+}
+
+async function hiddenGems(day) {
+  const type = day % 2 ? 'show' : 'movie', kind = type === 'show' ? 'tv' : 'movie', page = 1 + (day % 5);
+  const r = await cached(`gems:${lang()}:${kind}:${page}`, 7 * DAY, () => tmdb(`/discover/${kind}`, {
+    language: lang(), sort_by: 'vote_average.desc', 'vote_count.gte': '800', 'vote_count.lte': '6000', 'vote_average.gte': '7.4',
+    include_adult: 'false', page: String(page) }));
+  const pick = shuffled((r.results || []).filter((x) => x.backdrop_path), seeded(day * 31 + 7)).slice(0, 15);
+  const cards = await mapLimit(pick, 6, (x) => cardFromTmdb(type, x.id));
+  return { id: `gems-${type}`, titleKey: type === 'show' ? 'row.gemsShows' : 'row.gemsMovies', items: cards.filter(Boolean) };
+}
+
+async function home() {
+  const day = dayNo();
+  const [snap, now, recentM, recentS] = await Promise.all([
+    cached(`home2:${lang()}:${day}`, DAY, () => buildHome(day)),
+    C().trakt.clientId ? watchingNow().catch(() => null) : null,
+    cached(`recent:${lang()}:movie`, 5 * 60e3, () => recentlyAdded('movie')).catch(() => null),
+    cached(`recent:${lang()}:show`, 5 * 60e3, () => recentlyAdded('show')).catch(() => null)]);
+  const ok = (r) => r && r.items && r.items.length;
+  // "watching now" replaces the trending-shows row (same titles); its top 10 stays right after it
+  const rows = snap.rows.filter((r) => !(ok(now) && r.id === 'trending-shows'));
+  if (ok(now)) rows.unshift(now);
+  // the newest library additions after the top 10
+  const at = rows.findIndex((r) => r.id === 'top10');
+  const mine = [recentM && { ...recentM, titleKey: 'row.newMovies' }, recentS && { ...recentS, titleKey: 'row.newShows' }].filter(ok);
+  rows.splice(at === -1 ? Math.min(rows.length, 2) : at + 1, 0, ...mine);
+  return withStatusRows({ ...snap, rows });
+}
+async function buildHome(day) {
+  const rnd = seeded(day * 7919 + 13);
+  const discovery = await settle([
     traktRow('trending-shows', 'row.trendingShows', '/shows/trending?limit=20', 'show', true),
     traktRow('trending-movies', 'row.trendingMovies', '/movies/trending?limit=20', 'movie', true),
     traktRow('watched-shows', 'row.watchedShows', '/shows/watched/weekly?limit=20', 'show'),
+    traktRow('watched-movies', 'row.watchedMovies', '/movies/watched/weekly?limit=20', 'movie'),
     traktRow('anticipated-shows', 'row.anticipatedShows', '/shows/anticipated?limit=20', 'show'),
+    traktRow('anticipated-movies', 'row.anticipatedMovies', '/movies/anticipated?limit=20', 'movie'),
     traktRow('popular-movies', 'row.popularMovies', '/movies/popular?limit=20', 'movie'),
-  ]), 'row.top10Shows');
+    hiddenGems(day),
+  ]);
+  // three genre rows of the day, movies and shows mixed
+  const genres = shuffled(GENRES.movie.map((id) => ['movie', id]).concat(GENRES.show.map((id) => ['show', id])), rnd).slice(0, 3);
+  const genreRows = await settle(genres.map(([type, id]) => genreRow(type, id).then((r) => ({ ...r, id: `${r.id}-${type}`, of: type }))));
+  // the two trending rows lead (top 10 follows the first); the rest rotate daily
+  const lead = discovery.slice(0, 2), rest = shuffled(discovery.slice(2).concat(genreRows), rnd);
+  return finishRows(lead.concat(rest), 'row.top10Shows');
 }
 
 const GENRES = { show: [80, 18, 35, 10765, 9648, 16, 99], movie: [28, 53, 35, 878, 27, 18, 16, 10749] };
@@ -279,6 +335,15 @@ async function recentlyAdded(type) {
     .sort((a, b) => String((b.movieFile && b.movieFile.dateAdded) || b.added).localeCompare(String((a.movieFile && a.movieFile.dateAdded) || a.added)));
   const cards = await mapLimit(have.slice(0, 20), 6, (m) => cardFromTmdb('movie', m.tmdbId));
   return { id: 'recent-movies', titleKey: 'row.recentMovies', items: cards.filter(Boolean) };
+}
+
+// "Because you watched X": TMDB recommendations for a title the profile watched (chosen on the TV).
+async function because(req, type, tmdbId) {
+  const d = await tmdbDetails(type, tmdbId);
+  const recs = ((d.recommendations && d.recommendations.results) || []).filter((r) => r.backdrop_path).slice(0, 15);
+  let cards = await withStatus(await mapLimit(recs, 6, (r) => cardFromTmdb(r.media_type === 'tv' ? 'show' : r.media_type === 'movie' ? 'movie' : type, r.id).catch(() => null)));
+  if (req.kids) cards = await kidsFilter(req, cards);
+  return { id: `because-${type}-${tmdbId}`, seed: d.title || d.name, items: cards };
 }
 
 async function buildBrowse(type) {
@@ -1022,6 +1087,15 @@ async function jfLibraries(req) {
 }
 async function jfScan(req, b) {
   if (b.scope === 'all') { await jfAdmin(req, 'POST', '/Library/Refresh'); return { ok: true }; }
+  if (b.scope === 'library') {
+    // Jellyfin's "Refresh metadata › Search for missing metadata" on the Movies and Shows libraries:
+    // finds new and changed files and fills in what is missing, without replacing what is there.
+    const libs = (await jfLibraries(req)).filter((l) => l.type === 'movies' || l.type === 'tvshows');
+    if (!libs.length) throw new HttpError(404, 'Jellyfin has no Movies or Shows library', 'no_library');
+    for (const l of libs) await jfAdmin(req, 'POST', `/Items/${l.id}/Refresh?Recursive=true&MetadataRefreshMode=FullRefresh&ImageRefreshMode=FullRefresh&ReplaceAllMetadata=false&ReplaceAllImages=false`);
+    clearCaches(false);
+    return { ok: true, ids: libs.map((l) => l.id) };
+  }
   const want = b.scope === 'movie' ? 'movies' : b.scope === 'show' ? 'tvshows' : null;
   if (!want) throw new HttpError(400, 'Invalid scope');
   const libs = (await jfLibraries(req)).filter((l) => l.type === want);
@@ -1345,6 +1419,7 @@ const routes = [
   ['PUT', /^\/api\/settings$/, async (m, u, req) => { const patch = await readBody(req); checkPin(req); config.update(patch); clearCaches(false); delugeCookie = null; warm(false); return { ok: true, settings: config.masked() }; }],
   ['GET', /^\/api\/settings\/status$/, () => status()],
   ['GET', /^\/api\/settings\/options$/, () => options()],
+  ['GET', /^\/api\/because\/(show|movie)\/(\d+)$/, (m, u, req) => because(req, m[1], Number(m[2]))],
   ['GET', /^\/api\/home$/, (m, u, req) => (req.kids ? kidsRows(req, ['movie', 'show']) : home())],
   ['GET', /^\/api\/browse\/(show|movie)$/, (m, u, req) => (req.kids ? kidsRows(req, [m[1]]) : browse(m[1]))],
   ['GET', /^\/api\/search$/, async (m, u, req) => {

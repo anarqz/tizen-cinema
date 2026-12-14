@@ -183,6 +183,7 @@
       var pa = prefFor().audio, m = pa ? bestMatch((it.MediaStreams || []).filter(function (x) { return x.Type === 'Audio'; }), pa) : null;
       wantAudio = m ? m.Index : null;
       var pos = it.UserData && it.UserData.PlaybackPositionTicks ? it.UserData.PlaybackPositionTicks / 10000 : 0;
+      if (ctx.fromStart) return start(0);
       if (ctx.resume && pos > 0) return start(pos);
       if (pos > 60000 && (!it.RunTimeTicks || pos < it.RunTimeTicks / 10000 - 120000)) return prompt(pos);
       return start(0);
@@ -433,12 +434,18 @@
         }
         return '<div class="card land' + f + '" data-bg="' + esc(x.thumb || x.backdrop || '') + '"><div class="shade"></div><div class="mini-title">' + esc(x.title) + '</div></div>';
       }).join('');
-      return '<div class="shelf-row' + (ri === shelf.row ? ' on' : '') + '"><div class="pl-col-t">' + esc(r.title) + '</div><div class="tp-strip" data-r="' + ri + '">' + cells + '</div></div>';
+      // The shelf is redrawn on every key: each strip starts where it was, so it slides one card instead of
+      // jumping back to the first card and sliding all the way to the focus.
+      var was = (shelf.x && shelf.x[ri]) || 0;
+      return '<div class="shelf-row' + (ri === shelf.row ? ' on' : '') + '"><div class="pl-col-t">' + esc(r.title) + '</div><div class="tp-strip" data-r="' + ri + '" style="transform:translateX(' + was + 'px)">' + cells + '</div></div>';
     }).join('') || '<div class="hint">—</div>';
     var strips = el.querySelectorAll('.tp-strip');
+    shelf.x = shelf.x || [];
     for (var n = 0; n < strips.length; n++) {
-      var first = strips[n].children[0], w = first ? first.offsetWidth + 20 : 0;
-      strips[n].style.transform = 'translateX(' + (-Math.max(0, shelf.idx[n] - 3) * w) + 'px)';
+      var items = strips[n].children, anchor = items[Math.max(0, shelf.idx[n] - 3)];
+      var x = anchor ? -(anchor.offsetLeft - items[0].offsetLeft) : 0;
+      strips[n].style.transform = 'translateX(' + x + 'px)';
+      shelf.x[n] = x;
     }
   }
   function shelfKey(k) {

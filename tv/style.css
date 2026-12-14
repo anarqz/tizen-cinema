@@ -393,7 +393,8 @@ html.playing #backdrop, html.playing body > .scrim, html.playing #rail, html.pla
 .rail-item .avatar { width: 52px; height: 52px; flex: none; margin-left: -6px; border-radius: 26px; background: #3a3a46 center / cover no-repeat;
   font-size: 26px; font-weight: 800; line-height: 52px; text-align: center; color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,.25); }
 .rail-item.profile.focus .avatar, .rail-item.profile.active .avatar { box-shadow: 0 0 0 3px #fff; }
-.rail-item.settings { position: absolute; bottom: 40px; left: 0; }
+.rail-item.settings { position: absolute; bottom: 112px; left: 0; }
+.rail-item.synclib { position: absolute; bottom: 40px; left: 0; }
 
 /* gate screens: setup, profiles, sign-in */
 .gate { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #0b0b0f; text-align: center; padding-top: 220px; box-sizing: border-box; }
@@ -549,3 +550,39 @@ html.playing #backdrop, html.playing body > .scrim, html.playing #rail, html.pla
 .imp-box.ok .imp-t { color: #6be3a0; }
 .imp-box.warn .imp-t { color: #ffc35c; }
 .imp-box .imp-s { font-size: 19px; color: rgba(255,255,255,.7); margin-top: 4px; }
+
+/* episode list: watched / stopped-at marks */
+.li.ep .thumb { position: relative; overflow: hidden; }
+.ep-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: rgba(0,0,0,.55); }
+.ep-prog i { display: block; height: 100%; background: var(--accent); }
+.pill.seen { background: rgba(255,255,255,.9); color: #0b0b0f; }
+.li.ep.watched .thumb { opacity: .55; }
+.ep-seen { color: #fff; font-weight: 700; }
+
+/* Sync library page */
+.scrim.solid { background: rgba(8,8,12,.94); }
+.ls-box { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 1100px; }
+.ls-box h1 { font-size: 56px; font-weight: 800; margin: 0 0 18px; }
+.ls-box p { font-size: 26px; line-height: 1.45; color: rgba(255,255,255,.75); margin: 0 0 40px; }
+.ls-libs { margin-bottom: 30px; }
+.ls-lib { margin-bottom: 26px; }
+.ls-name { font-size: 30px; font-weight: 700; }
+.ls-name small { font-size: 22px; font-weight: 500; color: rgba(255,255,255,.5); margin-left: 10px; }
+.ls-st { font-size: 20px; color: rgba(255,255,255,.6); margin-top: 8px; }
+.ls-msg { font-size: 26px; margin-bottom: 30px; }
+.ls-msg small { font-size: 20px; color: rgba(255,255,255,.55); }
+.ls-msg.ok { color: #2fbf71; font-weight: 700; }
+.ls-err { font-size: 24px; color: #ff5b4a; margin-bottom: 30px; }
+.ls-box .btn.off { opacity: .6; }
+
+/* hold BACK to go home */
+.hold-ring { position: fixed; left: 50%; top: 50%; width: 150px; margin: -110px 0 0 -75px; text-align: center; z-index: 9999;
+  opacity: 0; transition: opacity .15s; pointer-events: none; }
+.hold-ring.show { opacity: 1; }
+.hold-ring svg { width: 150px; height: 150px; transform: rotate(-90deg); }
+.hold-ring circle { fill: rgba(8,8,12,.82); stroke-width: 8; }
+.hold-ring .bg { stroke: rgba(255,255,255,.2); }
+.hold-ring .fg { fill: none; stroke: #fff; stroke-dasharray: 264; stroke-dashoffset: 264; stroke-linecap: round; }
+.hold-ring .hold-ico { position: absolute; top: 0; left: 0; width: 150px; line-height: 150px; font-size: 64px; color: #fff; }
+.hold-ring .hold-t { margin: 14px 0 0 -225px; width: 600px; font-size: 24px; font-weight: 700; color: #fff; }
+.hold-ring .hold-t span { display: inline-block; padding: 8px 20px; border-radius: 22px; background: rgba(8,8,12,.85); }

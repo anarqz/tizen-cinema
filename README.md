@@ -21,11 +21,11 @@ Cinema combines what's trending (Trakt, TMDB, IMDb ratings) with your own librar
 
 ## Features
 
-- **Discover**: trending, most-watched, most-anticipated and Top 10 rows from Trakt; genre rows from TMDB; title logos, backdrops and IMDb / Rotten Tomatoes / Metacritic ratings.
+- **Discover**: *What people are watching right now* (Trakt live watchers, every 30 minutes), *Because you watched…* (recommendations from what the profile watched), your newest movies and episodes, trending, most-watched, most-anticipated and Top 10 rows, plus genre rows and *hidden gems* that change every day; title logos, backdrops and IMDb / Rotten Tomatoes / Metacritic ratings.
 - **Library at a glance**: every card shows whether a title is in your library, downloading or monitored.
 - **Title pages**: synopsis, age rating, seasons, cast with portraits (and a page for each person with their filmography), "More like this", trailers (YouTube) and details.
 - **Add and download**: add a series or movie to Sonarr/Radarr with one press, or open the release list (all your Prowlarr indexers) and pick the exact version — per episode, per season pack or per movie.
-- **Episodes**: per-episode status (downloaded, downloading, missing, not aired), file quality, audio and subtitle languages; search or replace any single episode.
+- **Episodes**: per-episode status (downloaded, downloading, missing, not aired), what the profile already watched and where it stopped, file quality, audio and subtitle languages; search or replace any single episode. *Continue* and *Start from the beginning* on episodes and movies.
 - **Built-in player** (Samsung AVPlay, so MKV/HEVC/HDR play natively) streaming from Jellyfin:
   - direct play with automatic server-side transcoding fallback;
   - resume, watched state and "Continue watching" synced with Jellyfin;
@@ -36,6 +36,8 @@ Cinema combines what's trending (Trakt, TMDB, IMDb ratings) with your own librar
   - skip intro / recap, next-episode countdown and seek thumbnails (when Jellyfin has media segments and trickplay).
 - **Downloads**: live Deluge progress, the Sonarr/Radarr queue, **Sync movies / Sync shows / Sync all** buttons (import finished downloads, then scan only that Jellyfin library, or everything), plus **Sync show**, **Sync season** and **Sync movie** (re-reads that file, e.g. after new subtitles or audio tracks) on their pages and a *Needs attention* list with one-press fixes for stuck imports.
 - **Coming up**: episodes and movies releasing in the next two weeks.
+- **Sync library** (menu): Jellyfin's *refresh metadata* on the Movies and TV Shows libraries (new and changed files, missing artwork and details), with progress. *Fix metadata* on a title page re-identifies a single title Jellyfin matched wrongly.
+- **Hold BACK for 3 seconds** anywhere to jump straight to a freshly loaded Home.
 - **Profiles** from your Jellyfin users (Quick Connect or password), with your avatar in the menu. Each profile can have its own 4-digit PIN, asked when entering it.
 - **Kids profiles**: no PIN; they only see downloaded titles rated 13 or under (by your region's rating, e.g. BR L/10/12, falling back to the US rating; unrated titles are hidden). Downloads, Upcoming, adding/downloading, subtitles and the server settings are hidden and blocked on the server.
 - **Settings in the app** with live connection status for every service — or edit them from a phone or computer at `http://<server>:3817/settings`.
