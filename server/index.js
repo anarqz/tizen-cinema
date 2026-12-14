@@ -1088,11 +1088,11 @@ async function jfLibraries(req) {
 async function jfScan(req, b) {
   if (b.scope === 'all') { await jfAdmin(req, 'POST', '/Library/Refresh'); return { ok: true }; }
   if (b.scope === 'library') {
-    // Jellyfin's "Refresh metadata › Search for missing metadata" on the Movies and Shows libraries:
-    // finds new and changed files and fills in what is missing, without replacing what is there.
+    // Jellyfin's "Refresh metadata › Scan for new and updated files" on the Movies and Shows libraries:
+    // only new and changed files get metadata; items already in the library are left alone.
     const libs = (await jfLibraries(req)).filter((l) => l.type === 'movies' || l.type === 'tvshows');
     if (!libs.length) throw new HttpError(404, 'Jellyfin has no Movies or Shows library', 'no_library');
-    for (const l of libs) await jfAdmin(req, 'POST', `/Items/${l.id}/Refresh?Recursive=true&MetadataRefreshMode=FullRefresh&ImageRefreshMode=FullRefresh&ReplaceAllMetadata=false&ReplaceAllImages=false`);
+    for (const l of libs) await jfAdmin(req, 'POST', `/Items/${l.id}/Refresh?Recursive=true&MetadataRefreshMode=Default&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false`);
     clearCaches(false);
     return { ok: true, ids: libs.map((l) => l.id) };
   }
