@@ -1942,55 +1942,23 @@
     };
   }
 
-  // ── hold BACK for 3 s: straight to Home, freshly loaded ─────────────────────
-  // Works with remotes that repeat the key while held and with those that only send keyup on release.
-  var hold = { start: 0, last: 0, repeats: 0, timer: null, keyupSeen: false, mute: false };
-  function holdBegin(e) {   // true: this keydown is a repeat of a held key (ignore it)
+  // ── BACK pressed 3 times in a row (quickly): straight to Home, freshly loaded ──
+  // (A long press can't be used: the TV itself closes the app on a long BACK.)
+  var burst = { n: 0, last: 0 };
+  function backBurst(e) {   // how many quick BACK presses in a row this one is (repeats of a held key don't count)
+    if (e.repeat) return 0;
     var now = Date.now();
-    // Went home and the key is still down: its repeats do nothing until it is released.
-    if (hold.mute) { if (e.repeat || now - hold.last < 500) { hold.last = now; return true; } hold.mute = false; }
-    // A repeat: flagged as one, or (remotes that send keyup) no release yet, or (the others) back-to-back events.
-    var repeat = hold.start && (e.repeat || hold.keyupSeen || now - hold.last < 180);
-    if (repeat) { hold.repeats++; hold.last = now; return true; }
-    hold.start = now; hold.last = now; hold.repeats = 0;
-    clearInterval(hold.timer); hold.timer = setInterval(holdTick, 50);
-    return false;
-  }
-  function holdEnd() {
-    clearInterval(hold.timer); hold.start = 0;
-    var el = $('holdRing'); if (el) el.classList.remove('show');
-  }
-  function holdTick() {
-    var now = Date.now(), held = now - hold.start;
-    var armed = hold.keyupSeen || hold.repeats > 0;
-    if (!armed && held > 800) return holdEnd();                            // can't tell it is held: do nothing
-    if (!hold.keyupSeen && hold.repeats > 0 && now - hold.last > 500) return holdEnd();   // repeats stopped: released
-    if (!armed || held < 400 || Player.active) return;
-    var el = $('holdRing');
-    if (!el) {
-      el = document.createElement('div'); el.id = 'holdRing'; el.className = 'hold-ring';
-      el.innerHTML = '<svg viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="42"/><circle class="fg" cx="50" cy="50" r="42"/></svg>' +
-        '<div class="hold-ico">⌂</div><div class="hold-t"></div>';
-      document.body.appendChild(el);
-    }
-    el.querySelector('.hold-t').innerHTML = '<span>' + esc(t('hold.home')) + '</span>';
-    el.classList.add('show');
-    var p = Math.min(1, (held - 400) / 2600);
-    el.querySelector('.fg').style.strokeDashoffset = String(264 * (1 - p));
-    if (p >= 1) { holdEnd(); hold.mute = true; hold.last = Date.now(); goHome(); }
+    burst.n = now - burst.last < 800 ? burst.n + 1 : 1; burst.last = now;
+    return burst.n;
   }
   function goHome() {
+    $('toast').classList.remove('show');
     closeOverlays();
     focusArea = 'content';
     Home.r = 0; Home.c = 0; Home.cols = {}; Home.ty = 0; Home.stale = true;
     showTab(ORDER.indexOf('discover'));
     Home.loadResume(); Home.loadBecause();
   }
-  document.addEventListener('keyup', function (e) {
-    if (e.keyCode !== K.BACK && e.keyCode !== K.ESC) return;
-    hold.mute = false;
-    if (hold.start) { hold.keyupSeen = true; holdEnd(); }
-  });
 
   var SCREENS = { discover: Home, shows: Shows, movies: Movies, search: Search, downloads: Downloads, upcoming: Upcoming, settings: Settings };
   var ORDER = ['profile', 'discover', 'shows', 'movies', 'search', 'downloads', 'upcoming', 'settings', 'synclib'];
@@ -2039,9 +2007,13 @@
     if (k === K.UP || k === K.DOWN || k === K.LEFT || k === K.RIGHT) e.preventDefault();
     if (k === K.BACK || k === K.ESC) {
       e.preventDefault();
-      if (holdBegin(e)) return;   // held down: the ring takes over (see holdTick)
+      var n = backBurst(e);
+      if (!n) return;
+      if (n >= 3) { burst.n = 0; return goHome(); }
+      if (n === 2) toast(t('back.home'), 1500);
       if (overlayOpen()) { var top = stack[stack.length - 1]; if (top.back && top.back()) return; return popOverlay(); }
       if (focusArea === 'content') return setArea('rail');
+      if (n >= 2) { burst.n = 0; return goHome(); }   // a quick burst never closes the app: it goes Home
       try { tizen.application.getCurrentApplication().exit(); } catch (x) { /* desktop preview */ }
       return;
     }

@@ -574,15 +574,3 @@ html.playing #backdrop, html.playing body > .scrim, html.playing #rail, html.pla
 .ls-msg.ok { color: #2fbf71; font-weight: 700; }
 .ls-err { font-size: 24px; color: #ff5b4a; margin-bottom: 30px; }
 .ls-box .btn.off { opacity: .6; }
-
-/* hold BACK to go home */
-.hold-ring { position: fixed; left: 50%; top: 50%; width: 150px; margin: -110px 0 0 -75px; text-align: center; z-index: 9999;
-  opacity: 0; transition: opacity .15s; pointer-events: none; }
-.hold-ring.show { opacity: 1; }
-.hold-ring svg { width: 150px; height: 150px; transform: rotate(-90deg); }
-.hold-ring circle { fill: rgba(8,8,12,.82); stroke-width: 8; }
-.hold-ring .bg { stroke: rgba(255,255,255,.2); }
-.hold-ring .fg { fill: none; stroke: #fff; stroke-dasharray: 264; stroke-dashoffset: 264; stroke-linecap: round; }
-.hold-ring .hold-ico { position: absolute; top: 0; left: 0; width: 150px; line-height: 150px; font-size: 64px; color: #fff; }
-.hold-ring .hold-t { margin: 14px 0 0 -225px; width: 600px; font-size: 24px; font-weight: 700; color: #fff; }
-.hold-ring .hold-t span { display: inline-block; padding: 8px 20px; border-radius: 22px; background: rgba(8,8,12,.85); }

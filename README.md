@@ -37,7 +37,7 @@ Cinema combines what's trending (Trakt, TMDB, IMDb ratings) with your own librar
 - **Downloads**: live Deluge progress, the Sonarr/Radarr queue, **Sync movies / Sync shows / Sync all** buttons (import finished downloads, then scan only that Jellyfin library, or everything), plus **Sync show**, **Sync season** and **Sync movie** (re-reads that file, e.g. after new subtitles or audio tracks) on their pages and a *Needs attention* list with one-press fixes for stuck imports.
 - **Coming up**: episodes and movies releasing in the next two weeks.
 - **Sync library** (menu): Jellyfin's *refresh metadata* on the Movies and TV Shows libraries (new and changed files, missing artwork and details), with progress. *Fix metadata* on a title page re-identifies a single title Jellyfin matched wrongly.
-- **Hold BACK for 3 seconds** anywhere to jump straight to a freshly loaded Home.
+- **Press BACK three times quickly** anywhere to jump straight to a freshly loaded Home.
 - **Profiles** from your Jellyfin users (Quick Connect or password), with your avatar in the menu. Each profile can have its own 4-digit PIN, asked when entering it.
 - **Kids profiles**: no PIN; they only see downloaded titles rated 13 or under (by your region's rating, e.g. BR L/10/12, falling back to the US rating; unrated titles are hidden). Downloads, Upcoming, adding/downloading, subtitles and the server settings are hidden and blocked on the server.
 - **Settings in the app** with live connection status for every service — or edit them from a phone or computer at `http://<server>:3817/settings`.
