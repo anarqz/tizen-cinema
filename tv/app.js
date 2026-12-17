@@ -710,6 +710,146 @@
     };
   }
 
+  // ── categories: the genres of the library's movies and shows ────────────────
+  function genreName(g) { return I18n.has('genre.' + g.key) ? t('genre.' + g.key) : g.name; }
+  function countLabel(n) { return t(n === 1 ? 'cat.count1' : 'cat.count', { n: I18n.num(n) }); }
+  var CAT_COLS = 5;
+  var Categories = {
+    d: null, r: 0, c: 0, grid: [],
+    mount: function (el) {
+      this.el = el; setBackdrop('');
+      if (this.d) this.draw();
+      else el.innerHTML = '<div class="page-title">' + esc(t('nav.categories')) + '</div><div class="cat"><div class="spinner flush">' + esc(t('common.loading')) + '</div></div>';
+      this.load();
+    },
+    load: function () {
+      var self = this;
+      api('/api/categories').then(function (d) { self.d = d; if (current === self && !overlayOpen()) self.draw(); })
+        .catch(function (e) { if (current === self && !self.d) self.el.querySelector('.cat').innerHTML = '<div class="spinner flush">' + esc(t('common.error', { msg: e.message })) + '</div>'; });
+    },
+    draw: function () {
+      var self = this, html = '';
+      this.grid = [];
+      ['movie', 'show'].forEach(function (type) {
+        var list = self.d[type] || []; if (!list.length) return;
+        html += '<h2 class="cat-h">' + esc(t(type === 'show' ? 'nav.shows' : 'nav.movies')) + '</h2><div class="cat-grid">';
+        for (var i = 0; i < list.length; i += CAT_COLS) {
+          var row = list.slice(i, i + CAT_COLS), r = self.grid.length;
+          self.grid.push(row.map(function (g) { return { type: type, g: g }; }));
+          html += row.map(function (g, c) {
+            return '<div class="card cat-tile" data-k="' + r + ':' + c + '" data-bg="' + esc(g.image || '') + '"><div class="shade"></div>' +
+              '<div class="cat-name">' + esc(genreName(g)) + '</div><div class="cat-count">' + esc(countLabel(g.count)) + '</div></div>';
+          }).join('');
+        }
+        html += '</div>';
+      });
+      this.el.innerHTML = '<div class="page-title">' + esc(t('nav.categories')) + '</div><div class="cat"><div class="cat-inner" id="catInner">' +
+        (html || '<div class="spinner flush">' + esc(t('cat.none')) + '</div>') + '</div></div>';
+      this.focus();
+    },
+    focus: function () {
+      if (!this.grid.length) return;
+      this.r = Math.min(this.r, this.grid.length - 1); this.c = Math.min(this.c, this.grid[this.r].length - 1);
+      var f = this.el.querySelectorAll('.cat-tile.focus'); for (var i = 0; i < f.length; i++) f[i].classList.remove('focus');
+      var el = this.el.querySelector('[data-k="' + this.r + ':' + this.c + '"]'); if (!el) return;
+      if (focusArea === 'content') el.classList.add('focus');
+      $('catInner').style.transform = 'translateY(' + (-Math.max(0, el.offsetTop - 300)) + 'px)';
+    },
+    key: function (k) {
+      if (!this.grid.length) return false;
+      if (k === K.LEFT) { if (this.c === 0) return false; this.c--; }
+      else if (k === K.RIGHT) { if (this.c < this.grid[this.r].length - 1) this.c++; }
+      else if (k === K.UP) { if (this.r > 0) this.r--; }
+      else if (k === K.DOWN) { if (this.r < this.grid.length - 1) this.r++; }
+      else if (k === K.ENTER) { var x = this.grid[this.r][this.c]; pushOverlay(Genre(x.type, x.g)); return true; }
+      else return false;
+      this.focus(); return true;
+    }
+  };
+
+  // One genre: the library's titles (recently added or best rated), or more from TMDB ("Discover").
+  var GN_COLS = 4;
+  function Genre(type, g) {
+    var SORTS = ['recent', 'top'].concat(g.discover ? ['discover'] : []);
+    return {
+      si: 0, chip: 0, zone: 'grid', i: 0, items: [], page: 0, more: true, busy: false, seq: 0, started: false,
+      mount: function (el) { this.el = el; this.draw(); if (!this.started) { this.started = true; this.loadMore(); } },
+      reload: function (si) {
+        this.si = si; this.items = []; this.page = 0; this.more = true; this.busy = false; this.i = 0; this.seq++;
+        this.draw(); this.loadMore();
+      },
+      loadMore: function () {
+        if (this.busy || !this.more) return;
+        var self = this, seq = this.seq; this.busy = true; this.drawState();
+        api('/api/category/' + type + '/' + encodeURIComponent(g.key) + '?sort=' + SORTS[this.si] + '&page=' + (this.page + 1)).then(function (d) {
+          if (seq !== self.seq) return;
+          var from = self.items.length;
+          self.items = self.items.concat(d.items || []); self.page = d.page; self.more = !!d.more && (d.items || []).length > 0; self.busy = false;
+          if (stack[stack.length - 1] !== self) return;
+          $('gnGrid').insertAdjacentHTML('beforeend', self.items.slice(from).map(landCard).join(''));
+          self.drawState(); self.focus();
+        }).catch(function (e) {
+          if (seq !== self.seq) return;
+          self.busy = false; self.more = false; self.drawState(); toast(e.message, 5000);
+        });
+      },
+      draw: function () {
+        var self = this;
+        var chips = SORTS.map(function (k, n) { return '<div class="btn small' + (n === self.si ? ' primary' : '') + '" data-chip="' + n + '">' + esc(t('cat.sort.' + k)) + '</div>'; }).join('');
+        this.el.innerHTML = '<div class="backdrop dim" id="gnBg" data-bg="' + esc(g.image || '') + '"></div><div class="scrim"></div>' +
+          '<div class="tp"><div class="tp-inner gn" id="gnInner"><div class="gn-head"><h1 class="logo-text">' + esc(genreName(g)) + '</h1>' +
+          '<div class="meta"><span>' + esc(t(type === 'show' ? 'nav.shows' : 'nav.movies')) + '</span><span>' + esc(countLabel(g.count)) + '</span></div>' +
+          '<div class="gn-chips">' + chips + '</div></div><div class="gn-grid" id="gnGrid">' + this.items.map(landCard).join('') + '</div>' +
+          '<div class="gn-state" id="gnState"></div></div></div>';
+        this.drawState(); this.focus();
+      },
+      drawState: function () {
+        var el = $('gnState'); if (!el || stack[stack.length - 1] !== this) return;
+        el.innerHTML = this.busy ? '<div class="ring"></div>' : !this.items.length ? '<div class="spinner flush">' + esc(t('cat.empty')) + '</div>' : '';
+      },
+      focus: function () {
+        if (stack[stack.length - 1] !== this) return;
+        var zone = this.items.length ? this.zone : 'chips';
+        var f = this.el.querySelectorAll('.focus'); for (var n = 0; n < f.length; n++) f[n].classList.remove('focus');
+        var inner = $('gnInner');
+        if (zone === 'chips') {
+          var b = this.el.querySelector('[data-chip="' + this.chip + '"]'); if (b) b.classList.add('focus');
+          inner.style.transform = 'translateY(0)';
+          return;
+        }
+        this.i = Math.min(this.i, this.items.length - 1);
+        var c = $('gnGrid').children[this.i]; if (!c) return;
+        c.classList.add('focus');
+        inner.style.transform = 'translateY(' + (-Math.max(0, c.offsetTop - 420)) + 'px)';
+        var it = this.items[this.i], bg = $('gnBg');
+        if (it && it.backdrop && bg) { bg.style.backgroundImage = 'url("' + it.backdrop + '")'; bg.classList.add('on'); }
+        if (this.more && this.i >= this.items.length - GN_COLS * 2) this.loadMore();
+      },
+      key: function (k) {
+        var n = this.items.length;
+        if (this.zone === 'grid' && !n) { this.zone = 'chips'; this.chip = this.si; }
+        if (this.zone === 'chips') {
+          if (k === K.LEFT) { if (this.chip > 0) this.chip--; }
+          else if (k === K.RIGHT) { if (this.chip < SORTS.length - 1) this.chip++; }
+          else if (k === K.DOWN) { if (n) this.zone = 'grid'; }
+          else if (k === K.ENTER) { if (this.chip !== this.si) { this.reload(this.chip); this.zone = 'chips'; } else if (n) this.zone = 'grid'; }
+          else return true;
+          this.focus(); return true;
+        }
+        if (k === K.LEFT) { if (this.i % GN_COLS > 0) this.i--; }
+        else if (k === K.RIGHT) { if (this.i % GN_COLS < GN_COLS - 1 && this.i < n - 1) this.i++; }
+        else if (k === K.UP) { if (this.i >= GN_COLS) this.i -= GN_COLS; else { this.zone = 'chips'; this.chip = this.si; } }
+        else if (k === K.DOWN) {
+          if (this.i + GN_COLS < n) this.i += GN_COLS;
+          else if (Math.floor(this.i / GN_COLS) < Math.floor((n - 1) / GN_COLS)) this.i = n - 1;
+        }
+        else if (k === K.ENTER) { openDetail(this.items[this.i]); return true; }
+        else return true;
+        this.focus(); return true;
+      }
+    };
+  }
+
   // Sync = import finished downloads (Sonarr/Radarr), then make Jellyfin re-scan. Scopes:
   // 'movie' / 'show' scan just those Jellyfin libraries; 'all' runs the full library scan.
   var syncs = {};
@@ -1960,12 +2100,12 @@
     Home.loadResume(); Home.loadBecause();
   }
 
-  var SCREENS = { discover: Home, shows: Shows, movies: Movies, search: Search, downloads: Downloads, upcoming: Upcoming, settings: Settings };
-  var ORDER = ['profile', 'discover', 'shows', 'movies', 'search', 'downloads', 'upcoming', 'settings', 'synclib'];
+  var SCREENS = { discover: Home, shows: Shows, movies: Movies, categories: Categories, search: Search, downloads: Downloads, upcoming: Upcoming, settings: Settings };
+  var ORDER = ['profile', 'discover', 'shows', 'movies', 'categories', 'search', 'downloads', 'upcoming', 'settings', 'synclib'];
   var tab = 1, railFocus = 1, current = null, focusArea = 'content';
 
   function paintRailLabels() {
-    var map = { profile: 'nav.profile', discover: 'nav.home', shows: 'nav.shows', movies: 'nav.movies', search: 'nav.search',
+    var map = { profile: 'nav.profile', discover: 'nav.home', shows: 'nav.shows', movies: 'nav.movies', categories: 'nav.categories', search: 'nav.search',
                 downloads: 'nav.downloads', upcoming: 'nav.upcoming', settings: 'nav.settings', synclib: 'nav.synclib' };
     var items = document.querySelectorAll('.rail-item');
     for (var n = 0; n < items.length; n++) {
@@ -1979,7 +2119,7 @@
     el.textContent = img ? '' : (s ? s.userName.charAt(0).toUpperCase() : '?');
     paintRailLabels();
   }
-  function railHidden(i) { return kidsMode && (ORDER[i] === 'downloads' || ORDER[i] === 'upcoming' || ORDER[i] === 'synclib'); }
+  function railHidden(i) { return kidsMode && (ORDER[i] === 'categories' || ORDER[i] === 'downloads' || ORDER[i] === 'upcoming' || ORDER[i] === 'synclib'); }
   function paintRail() {
     var items = document.querySelectorAll('.rail-item');
     for (var h = 0; h < items.length; h++) items[h].classList.toggle('hidden', railHidden(h));

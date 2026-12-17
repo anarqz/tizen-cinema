@@ -346,6 +346,71 @@ async function because(req, type, tmdbId) {
   return { id: `because-${type}-${tmdbId}`, seed: d.title || d.name, items: cards };
 }
 
+// ── categories: the genres of the titles in the library ─────────────────────
+// Sonarr/Radarr genres (English names) become keys ("science-fiction"); the TV translates them.
+// "Discover" maps a genre to TMDB's own genre ids when TMDB has one for that kind (TMDB's TV list
+// merges some, e.g. Action & Adventure, and has no Horror or Romance).
+const genreKey = (name) => String(name).toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const TMDB_GENRE = {
+  movie: { action: 28, adventure: 12, animation: 16, comedy: 35, crime: 80, documentary: 99, drama: 18, family: 10751, fantasy: 14,
+    history: 36, horror: 27, music: 10402, musical: 10402, mystery: 9648, romance: 10749, 'science-fiction': 878, 'tv-movie': 10770,
+    thriller: 53, suspense: 53, war: 10752, western: 37, anime: 16, children: 10751 },
+  show: { action: 10759, adventure: 10759, animation: 16, anime: 16, comedy: 35, crime: 80, documentary: 99, drama: 18, family: 10751,
+    children: 10762, kids: 10762, mystery: 9648, reality: 10764, 'science-fiction': 10765, fantasy: 10765, soap: 10766,
+    'talk-show': 10767, news: 10763, war: 10768, politics: 10768, western: 37 },
+};
+const PAGE = 30;
+function libTitles(lib, type) {
+  if (type === 'show') return [...lib.seriesById.values()].filter((s) => s.tmdbId && s.statistics && s.statistics.episodeFileCount > 0)
+    .map((s) => ({ tmdb: s.tmdbId, tvdb: s.tvdbId, added: s.added || '', rating: (s.ratings && s.ratings.value) || 0, genres: s.genres || [] }));
+  return [...lib.moviesById.values()].filter((m) => m.tmdbId && m.hasFile)
+    .map((m) => { const r = m.ratings || {}; return { tmdb: m.tmdbId, added: (m.movieFile && m.movieFile.dateAdded) || m.added || '',
+      rating: (r.imdb && r.imdb.value) || (r.tmdb && r.tmdb.value) || 0, genres: m.genres || [] }; });
+}
+const byRecent = (a, b) => String(b.added).localeCompare(String(a.added));
+async function categories() {
+  return cached(`categories:${lang()}`, 10 * 60e3, async () => {
+    const lib = await library();
+    const out = {};
+    for (const type of ['movie', 'show']) {
+      const groups = new Map();
+      for (const t of libTitles(lib, type).sort(byRecent)) for (const g of t.genres) {
+        const key = genreKey(g); if (!key) continue;
+        if (!groups.has(key)) groups.set(key, { key, name: g, items: [] });
+        groups.get(key).items.push(t);
+      }
+      const list = [...groups.values()].sort((a, b) => b.items.length - a.items.length);
+      const used = new Set();   // each tile gets a different title's picture where the genre allows
+      for (const g of list) { g.cover = (g.items.find((t) => !used.has(t.tmdb)) || g.items[0]).tmdb; used.add(g.cover); }
+      out[type] = await mapLimit(list, 6, async (g) => {
+        const c = await cardFromTmdb(type, g.cover).catch(() => null);
+        return { key: g.key, name: g.name, count: g.items.length, image: c && (c.thumb || c.backdrop), discover: !!TMDB_GENRE[type][g.key] };
+      });
+      out[type] = out[type].filter(Boolean);
+    }
+    return out;
+  }, { persist: false });
+}
+// One genre: the library's titles (sort 'recent' or 'top' = best rated), or TMDB's ('discover'), PAGE at a time.
+async function category(type, key, sort, page) {
+  page = Math.max(1, Number(page) || 1);
+  if (sort === 'discover') {
+    const id = TMDB_GENRE[type][key]; if (!id) throw new HttpError(404, 'No TMDB genre for this category', 'no_genre');
+    const kind = type === 'show' ? 'tv' : 'movie';
+    const r = await cached(`discover:${lang()}:${kind}:${id}:p${page}`, DAY, () => tmdb(`/discover/${kind}`, {
+      language: lang(), with_genres: String(id), sort_by: 'popularity.desc', 'vote_count.gte': '100', include_adult: 'false', page: String(page),
+      ...(kind === 'tv' && id !== 10767 && id !== 10763 ? { without_genres: '10767,10763' } : {}) }));
+    const cards = await mapLimit((r.results || []).filter((x) => x.backdrop_path), 6, (x) => cardFromTmdb(type, x.id));
+    return { items: await withStatus(cards), page, more: page < Math.min(r.total_pages || 1, 50) };
+  }
+  const lib = await library();
+  const all = libTitles(lib, type).filter((t) => t.genres.some((g) => genreKey(g) === key));
+  all.sort(sort === 'top' ? (a, b) => b.rating - a.rating || byRecent(a, b) : byRecent);
+  const slice = all.slice((page - 1) * PAGE, page * PAGE);
+  const cards = await mapLimit(slice, 6, (t) => cardFromTmdb(type, t.tmdb, { tvdb: t.tvdb }));
+  return { items: await withStatus(cards), page, more: page * PAGE < all.length, total: all.length };
+}
+
 async function buildBrowse(type) {
   const t = type === 'show';
   const base = await settle([
@@ -1421,6 +1486,8 @@ const routes = [
   ['GET', /^\/api\/settings\/options$/, () => options()],
   ['GET', /^\/api\/because\/(show|movie)\/(\d+)$/, (m, u, req) => because(req, m[1], Number(m[2]))],
   ['GET', /^\/api\/home$/, (m, u, req) => (req.kids ? kidsRows(req, ['movie', 'show']) : home())],
+  ['GET', /^\/api\/categories$/, (m, u, req) => (req.kids ? { movie: [], show: [] } : categories())],
+  ['GET', /^\/api\/category\/(show|movie)\/([a-z0-9-]{1,40})$/, (m, u, req) => (req.kids ? { items: [], page: 1, more: false } : category(m[1], m[2], u.searchParams.get('sort'), u.searchParams.get('page')))],
   ['GET', /^\/api\/browse\/(show|movie)$/, (m, u, req) => (req.kids ? kidsRows(req, [m[1]]) : browse(m[1]))],
   ['GET', /^\/api\/search$/, async (m, u, req) => {
     const q = u.searchParams.get('q');

@@ -574,3 +574,20 @@ html.playing #backdrop, html.playing body > .scrim, html.playing #rail, html.pla
 .ls-msg.ok { color: #2fbf71; font-weight: 700; }
 .ls-err { font-size: 24px; color: #ff5b4a; margin-bottom: 30px; }
 .ls-box .btn.off { opacity: .6; }
+
+/* categories: genre tiles (Movies, then TV Shows), and one genre's grid */
+.cat { position: absolute; left: 152px; top: 160px; right: 0; bottom: 0; overflow: hidden; }
+.cat-inner { padding: 14px 0 120px 24px; transition: transform .3s ease; }
+.cat-h { font-size: 32px; font-weight: 800; margin: 14px 0 22px; }
+.cat-grid { width: 1640px; margin-bottom: 18px; }
+.cat-tile { width: 300px; height: 169px; margin: 0 22px 24px 0; }
+.cat-tile .shade { height: 75%; }
+.cat-name { position: absolute; left: 18px; right: 18px; bottom: 44px; font-size: 30px; font-weight: 800; line-height: 1.1; white-space: normal; text-shadow: 0 2px 8px rgba(0,0,0,.7); }
+.cat-count { position: absolute; left: 18px; bottom: 14px; font-size: 19px; font-weight: 600; color: rgba(255,255,255,.75); }
+.tp-inner.gn { padding-left: 170px; }
+.gn-head { height: 300px; }
+.gn-head .meta { margin-bottom: 26px; }
+.gn-grid { width: 1520px; padding-left: 6px; }
+.gn-grid .card.land { margin: 0 22px 26px 0; }
+.gn-state { height: 120px; padding-top: 10px; }
+.gn-state .ring { margin: 0; }
