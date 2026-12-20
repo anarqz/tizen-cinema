@@ -260,6 +260,7 @@
     paintAvatar();
     BROWSES.forEach(function (b) { b.rows = null; b.resume = null; b.because = null; b.r = 0; b.c = 0; b.cols = {}; b.ty = 0; b.dirty = false; b.stale = false; b.seq++; });
     Search.reset && Search.reset();
+    Categories.reset();
     if (switched && current !== Settings) $('screen').innerHTML = '<div class="loading-center"><div class="ring"></div></div>';
     var gen = userGen;
     loadKids().then(function () {
@@ -716,6 +717,7 @@
   var CAT_COLS = 5;
   var Categories = {
     d: null, r: 0, c: 0, grid: [],
+    reset: function () { this.d = null; this.r = 0; this.c = 0; this.grid = []; },
     mount: function (el) {
       this.el = el; setBackdrop('');
       if (this.d) this.draw();
@@ -723,8 +725,8 @@
       this.load();
     },
     load: function () {
-      var self = this;
-      api('/api/categories').then(function (d) { self.d = d; if (current === self && !overlayOpen()) self.draw(); })
+      var self = this, gen = userGen;   // an answer for the previous profile is dropped
+      api('/api/categories').then(function (d) { if (gen !== userGen) return; self.d = d; if (current === self && !overlayOpen()) self.draw(); })
         .catch(function (e) { if (current === self && !self.d) self.el.querySelector('.cat').innerHTML = '<div class="spinner flush">' + esc(t('common.error', { msg: e.message })) + '</div>'; });
     },
     draw: function () {
@@ -1390,7 +1392,7 @@
       var self = this, me = this.me, name = JF.current() ? JF.current().userName : '';
       if (!me) return;
       var send = function (patch, msg) {
-        api('/api/profile/me', patch, 'PUT').then(function (m) { self.me = m; toast(msg(m), 4000); loadProfilesInfo(); self.draw(); }).catch(pinError);
+        api('/api/profile/me', patch, 'PUT').then(function (m) { self.me = m; toast(msg(m), 4000); loadProfilesInfo(); if (patch.kids != null) onSignedIn(false); else self.draw(); }).catch(pinError);
       };
       var withCurrent = function (then) {
         if (!me.locked) return then('');
@@ -1860,11 +1862,13 @@
             a.push({ id: 'restart', label: '↺  ' + t('title.fromStart') });
           } else a.push({ id: 'play', label: '▶  ' + (w && w.played ? t('title.watchAgain') : t('title.watch')), primary: true });
         }
-        if (kidsMode || this.data.jellyfinOnly) return a;
+        if (this.data.jellyfinOnly) return a;
+        var subs = e.status === 'downloaded' && e.missingSubtitles && e.missingSubtitles.length ? { id: 'subs', label: t('season.subs') } : null;
+        if (kidsMode) return subs ? a.concat(subs) : a;
         if (e.status === 'blocked') a.push({ id: 'fixImport', label: t('season.fixImport'), primary: true });
         if (e.status === 'missing') a.push({ id: 'auto', label: t('season.searchAuto'), primary: true });
         if (e.status !== 'unaired') a.push({ id: 'pick', label: e.status === 'downloaded' ? t('season.change') : t('season.pick') });
-        if (e.status === 'downloaded' && e.missingSubtitles && e.missingSubtitles.length) a.push({ id: 'subs', label: t('season.subs') });
+        if (subs) a.push(subs);
         return a;
       },
       draw: function () {
@@ -2119,7 +2123,7 @@
     el.textContent = img ? '' : (s ? s.userName.charAt(0).toUpperCase() : '?');
     paintRailLabels();
   }
-  function railHidden(i) { return kidsMode && (ORDER[i] === 'categories' || ORDER[i] === 'downloads' || ORDER[i] === 'upcoming' || ORDER[i] === 'synclib'); }
+  function railHidden(i) { return kidsMode && (ORDER[i] === 'downloads' || ORDER[i] === 'upcoming' || ORDER[i] === 'synclib'); }
   function paintRail() {
     var items = document.querySelectorAll('.rail-item');
     for (var h = 0; h < items.length; h++) items[h].classList.toggle('hidden', railHidden(h));

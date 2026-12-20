@@ -40,7 +40,7 @@ Cinema combines what's trending (Trakt, TMDB, IMDb ratings) with your own librar
 - **Sync library** (menu): Jellyfin's *scan for new and updated files* on the Movies and TV Shows libraries, with progress. Titles already in the library are not refreshed. *Fix metadata* on a title page re-identifies a single title Jellyfin matched wrongly.
 - **Press BACK three times quickly** anywhere to jump straight to a freshly loaded Home.
 - **Profiles** from your Jellyfin users (Quick Connect or password), with your avatar in the menu. Each profile can have its own 4-digit PIN, asked when entering it.
-- **Kids profiles**: no PIN; they only see downloaded titles rated 13 or under (by your region's rating, e.g. BR L/10/12, falling back to the US rating; unrated titles are hidden). Downloads, Upcoming, adding/downloading, subtitles and the server settings are hidden and blocked on the server.
+- **Kids profiles**: no PIN; they only see downloaded titles rated 13 or under (by your region's rating, e.g. BR L/10/12, falling back to the US rating; unrated titles are hidden). *Categories* lists only those titles, without *Discover more*. They can search, download and sync subtitles for them. Downloads, Upcoming, adding/downloading titles and the server settings are hidden and blocked on the server.
 - **Settings in the app** with live connection status for every service — or edit them from a phone or computer at `http://<server>:3817/settings`.
 - **English and Português (Brasil)** interface; metadata language and region are configurable.
 
