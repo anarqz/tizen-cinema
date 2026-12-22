@@ -92,7 +92,7 @@
       'pl.styleHint': 'Black box or black band hide subtitles burned into the video.', 'pl.searching': 'Searching subtitles in Bazarr providers…',
       'pl.pick': 'Choose a subtitle ({n})', 'pl.noneFound': 'No provider found subtitles.', 'pl.cantPlay': 'Cannot play: {msg}',
       'pl.transcoding': 'Converting on the server for compatibility…', 'pl.imageSubs': 'Image subtitles: converting on the server…',
-      'pl.subFail': 'Could not load the subtitle ({msg})', 'pl.audioSwitch': 'Switching audio on the server…', 'pl.audioSet': 'Audio: {l}',
+      'pl.subFail': 'Could not load the subtitle ({msg})', 'pl.detected': 'detected', 'pl.imageUnknown': 'Unknown language · image', 'pl.peek': 'Sample', 'pl.peekLines': '{n} lines', 'pl.peekCopy1': '1 identical copy hidden', 'pl.peekCopies': '{n} identical copies hidden', 'pl.peekImage': 'Image subtitle: no text to preview', 'pl.peekNone': 'No preview for this track', 'pl.peekLoading': 'Reading the subtitle…', 'pl.audioSwitch': 'Switching audio on the server…', 'pl.audioSet': 'Audio: {l}',
       'pl.noRef': 'No title reference to search subtitles', 'pl.syncNeedsFile': 'Choose an external subtitle file to sync',
       'pl.syncing': 'Bazarr is syncing with the audio… (up to 1 min)', 'pl.synced': 'Subtitle synced ✓', 'pl.syncFail': 'Sync failed: {msg}',
       'pl.downloading': 'Downloading subtitle ({l}, {p})…', 'pl.refreshing': 'Downloaded. Updating Jellyfin…', 'pl.subOn': 'Subtitle enabled ✓',
@@ -207,7 +207,7 @@
       'pl.styleHint': 'Caixa preta ou faixa preta escondem legendas gravadas no vídeo.', 'pl.searching': 'Buscando legendas nos provedores do Bazarr…',
       'pl.pick': 'Escolha uma legenda ({n})', 'pl.noneFound': 'Nenhum provedor encontrou legendas.', 'pl.cantPlay': 'Não foi possível reproduzir: {msg}',
       'pl.transcoding': 'Convertendo no servidor para compatibilidade…', 'pl.imageSubs': 'Legenda em imagem: convertendo no servidor…',
-      'pl.subFail': 'Não consegui carregar a legenda ({msg})', 'pl.audioSwitch': 'Trocando o áudio pelo servidor…', 'pl.audioSet': 'Áudio: {l}',
+      'pl.subFail': 'Não consegui carregar a legenda ({msg})', 'pl.detected': 'detectada', 'pl.imageUnknown': 'Idioma desconhecido · imagem', 'pl.peek': 'Amostra', 'pl.peekLines': '{n} falas', 'pl.peekCopy1': '1 cópia idêntica oculta', 'pl.peekCopies': '{n} cópias idênticas ocultas', 'pl.peekImage': 'Legenda em imagem: sem texto para mostrar', 'pl.peekNone': 'Sem prévia para esta faixa', 'pl.peekLoading': 'Lendo a legenda…', 'pl.audioSwitch': 'Trocando o áudio pelo servidor…', 'pl.audioSet': 'Áudio: {l}',
       'pl.noRef': 'Sem referência do título para buscar legendas', 'pl.syncNeedsFile': 'Escolha uma legenda de arquivo (externa) para sincronizar',
       'pl.syncing': 'Bazarr sincronizando com o áudio… (até 1 min)', 'pl.synced': 'Legenda sincronizada ✓', 'pl.syncFail': 'Sincronização falhou: {msg}',
       'pl.downloading': 'Baixando legenda ({l}, {p})…', 'pl.refreshing': 'Legenda baixada. Atualizando no Jellyfin…', 'pl.subOn': 'Legenda ativada ✓',
@@ -233,6 +233,16 @@
       'yt.close': '{t} · OK: abrir no app do YouTube · Voltar: fechar', 'yt.opening': 'Abrindo no app do YouTube…', 'yt.preparing': 'Preparando trailer… {p}%', 'yt.failed': 'O YouTube não permitiu o download ({msg})', 'yt.openApp': 'Abrir no app do YouTube', 'ep.code': 'T{s}:E{e}', 'pl.dlBazarr': 'Baixando de {p} ({l})…', 'pl.dlRefresh': 'Pedindo ao Jellyfin para reescanear o episódio…', 'pl.dlWaiting': 'Aguardando o Jellyfin listar a nova legenda…', 'pl.dlNoAdmin': 'Abra o Cinema uma vez num perfil admin do Jellyfin para liberar a varredura para todos'
     }
   };
+  // Languages the server can recognise in a subtitle's text (codes from server/sublang.js): [en-US, pt-BR].
+  var LANG_NAMES = { en: ['English', 'Inglês'], 'pt-br': ['Portuguese (Brazil)', 'Português (Brasil)'], 'pt-pt': ['Portuguese (Portugal)', 'Português (Portugal)'],
+    'es-419': ['Spanish (Latin America)', 'Espanhol (América Latina)'], 'es-es': ['Spanish (Spain)', 'Espanhol (Espanha)'], fr: ['French', 'Francês'],
+    de: ['German', 'Alemão'], it: ['Italian', 'Italiano'], nl: ['Dutch', 'Holandês'], sv: ['Swedish', 'Sueco'], da: ['Danish', 'Dinamarquês'],
+    no: ['Norwegian', 'Norueguês'], fi: ['Finnish', 'Finlandês'], pl: ['Polish', 'Polonês'], cs: ['Czech', 'Tcheco'], hu: ['Hungarian', 'Húngaro'],
+    ro: ['Romanian', 'Romeno'], tr: ['Turkish', 'Turco'], hr: ['Croatian', 'Croata'], id: ['Indonesian', 'Indonésio'], vi: ['Vietnamese', 'Vietnamita'],
+    ja: ['Japanese', 'Japonês'], ko: ['Korean', 'Coreano'], 'zh-hans': ['Chinese (Simplified)', 'Chinês (simplificado)'], 'zh-hant': ['Chinese (Traditional)', 'Chinês (tradicional)'],
+    ru: ['Russian', 'Russo'], uk: ['Ukrainian', 'Ucraniano'], sr: ['Serbian', 'Sérvio'], bg: ['Bulgarian', 'Búlgaro'], el: ['Greek', 'Grego'],
+    he: ['Hebrew', 'Hebraico'], ar: ['Arabic', 'Árabe'], fa: ['Persian', 'Persa'], th: ['Thai', 'Tailandês'], hi: ['Hindi', 'Hindi'] };
+  for (var lc in LANG_NAMES) { STR['en-US']['lang.' + lc] = LANG_NAMES[lc][0]; STR['pt-BR']['lang.' + lc] = LANG_NAMES[lc][1]; }
   var LANGS = [['pt-BR', 'Português (Brasil)'], ['en-US', 'English (US)']];
 
   function systemLang() {

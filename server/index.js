@@ -930,6 +930,41 @@ async function subsSync(body) {
   return { ok: true };
 }
 
+// ── subtitle previews: a few lines and the language of every text track of a Jellyfin video ─────
+// Many tracks carry no language tag ("Undefined"), so the TV can't tell them apart: this reads each
+// track's text (with the caller's own Jellyfin token), guesses its language and flags identical copies.
+// Kept per track for 90 days; a different file or track list gives a different key.
+const sublang = require('./sublang');
+const TEXT_SUB = (codec) => !/pgs|dvd|dvb|vobsub/i.test(codec || '');
+async function subsPeek(req, item, source) {
+  if (!JF_ID.test(item) || (source && !JF_ID.test(source))) throw new HttpError(400, 'Invalid item id');
+  const me = await whoAmI(req), base = need(C().jellyfin.url, 'Jellyfin URL'), token = req.headers['x-jellyfin-token'];
+  const it = await jfGet(req, `/Users/${me.id}/Items/${item}`);
+  const ms = (it.MediaSources || []).find((s) => s.Id === source) || (it.MediaSources || [])[0];
+  if (!ms) return { tracks: [] };
+  const subs = (ms.MediaStreams || []).filter((s) => s.Type === 'Subtitle' && TEXT_SUB(s.Codec)).slice(0, 60);
+  const tracks = await mapLimit(subs, 3, (s) => {
+    const sig = crypto.createHash('sha1').update([ms.Path, ms.Size, s.Path, s.Codec, s.Title, s.Language].join('|')).digest('hex').slice(0, 16);
+    return cached(`subpeek:${item}:${ms.Id}:${s.Index}:${sig}`, 90 * DAY, async () => {
+      const j = await getJSON(`${base}/Videos/${item}/${ms.Id}/Subtitles/${s.Index}/0/Stream.js`, { headers: jfAuth(token), timeout: 120000 });
+      const lines = (j.TrackEvents || []).map((e) => sublang.clean(e.Text)).filter(Boolean);
+      const d = sublang.detect(lines);
+      return { lang: d.lang, sure: d.sure, hi: sublang.hearingImpaired(lines), count: lines.length, lines: sublang.sample(lines),
+        hash: crypto.createHash('sha1').update(lines.join('\n')).digest('hex').slice(0, 16) };
+    });
+  });
+  // Identical copies point at one original: a track with a language tag if there is one, else the first.
+  const first = {}, tagged = (s) => (s.Language && !/^(und|undefined|unknown|mis|zxx)$/i.test(s.Language) ? 1 : 0);
+  subs.map((s, i) => [s, tracks[i]]).sort((a, b) => tagged(b[0]) - tagged(a[0]))
+    .forEach(([s, p]) => { if (p && p.count && first[p.hash] == null) first[p.hash] = s.Index; });
+  return { tracks: subs.map((s, i) => {
+    const p = tracks[i];
+    if (!p) return { index: s.Index, error: true };
+    const orig = p.count ? first[p.hash] : null;
+    return { index: s.Index, lang: p.lang, sure: p.sure, hi: p.hi, count: p.count, lines: p.lines, same: orig != null && orig !== s.Index ? orig : null };
+  }) };
+}
+
 // ── library sync: import finished downloads, surface blocked imports ───────
 // scope: 'movie' (Radarr only), 'show' (Sonarr only) or anything else for both.
 async function syncNow(scope) {
@@ -1564,6 +1599,7 @@ const routes = [
   ['GET', /^\/api\/subs\/candidates$/, async (m, u, req) => subsCandidates(await kidsSubs(req, Object.fromEntries(u.searchParams)))],
   ['POST', /^\/api\/subs\/download$/, async (m, u, req) => subsDownload(await kidsSubs(req, await readBody(req)))],
   ['POST', /^\/api\/subs\/sync$/, async (m, u, req) => subsSync(await kidsSubs(req, await readBody(req)))],
+  ['GET', /^\/api\/subs\/peek\/([a-f0-9]{32})$/i, (m, u, req) => subsPeek(req, m[1], u.searchParams.get('source'))],
   ['GET', /^\/api\/downloads$/, () => downloads()],
   ['GET', /^\/api\/torrents$/, () => torrents()],
   ['POST', /^\/api\/torrents\/session$/, body(sessionAction)],

@@ -23,7 +23,7 @@
     el.className = 'pl-sub size-' + subStyle.size + ' bg-' + subStyle.bg + ' color-' + subStyle.color + ' pos-' + subStyle.pos;
   }
 
-  function isPt(lang) { return /^(por|pob|pt|pt-br|ptbr|pb)$/i.test(lang || ''); }
+  function isPt(lang) { return /^(por|pob|pt|pt-br|pt-pt|ptbr|pb)$/i.test(lang || ''); }
   function bazarrCode(lang) {
     lang = (lang || '').toLowerCase();
     if (lang === 'pob' || lang === 'pt-br' || lang === 'ptbr' || lang === 'pb') return 'pb';
@@ -101,7 +101,8 @@
   var P = window.Player = { active: false };
   var ctx, item, info, engine, segments, nextEp, dur = 0;
   var ui = { visible: false, zone: 'bar', btn: 0, hideTimer: null, panel: null, col: 0, row: [0, 0, 0], styleRow: 0, searchRow: 0 };
-  var subs = { index: null, events: [], offset: 0, ptr: 0 }, audioIndex = null, wantAudio = null;
+  var subs = { index: null, events: [], offset: 0, ptr: 0, userSet: false }, audioIndex = null, wantAudio = null;
+  var peek = null;   // { key, by: { streamIndex: { lang, sure, hi, count, lines, same } } } from /api/subs/peek
 
   // ── remembered audio/subtitle choices: per title (series/movie TMDB id), with a global fallback ──
   var TRACK_KEY = 'cinemaTracks';
@@ -125,7 +126,7 @@
     [ctx.tmdb ? String(ctx.tmdb) : null, 'global'].forEach(function (k) { if (k) { all[k] = all[k] || {}; all[k][part] = value; } });
     localStorage.setItem(TRACK_KEY, JSON.stringify(all));
   }
-  function describe(x) { return { lang: langNorm(x.Language), forced: !!x.IsForced, hi: !!x.IsHearingImpaired, external: !!x.IsExternal, title: x.DisplayTitle || '' }; }
+  function describe(x) { return { lang: langOf(x), forced: !!x.IsForced, hi: !!x.IsHearingImpaired, external: !!x.IsExternal, title: x.DisplayTitle || '' }; }
   // Same language first (exact, then family: pt-br ~ pt), then the same kind of track.
   function bestMatch(list, want) {
     if (!want || !want.lang) return null;
@@ -160,7 +161,7 @@
         '</div>' +
       '</div>' +
       '<div id="plSkip" class="pl-skip hidden"></div><div id="plNext" class="pl-next hidden"></div>' +
-      '<div id="plPanel" class="pl-panel hidden"></div><div id="plPrompt" class="pl-prompt hidden"></div>';
+      '<div id="plPanel" class="pl-panel hidden"></div><div id="plPeek" class="pl-peek hidden"></div><div id="plPrompt" class="pl-prompt hidden"></div>';
   }
 
   // ctx: { itemId, title, subtitle, logo, type ('show'|'movie'), tmdb, season, episode, resume (bool: start at saved position) }
@@ -175,7 +176,7 @@
     $('plTitle').innerHTML = (ctx.logo ? '<img class="pl-logo" src="' + esc(ctx.logo) + '">' : '<div class="pl-name">' + esc(ctx.title) + '</div>') +
       (ctx.subtitle ? '<div class="pl-subtitle">' + esc(ctx.subtitle) + '</div>' : '');
     shelf = null;
-    subs = { index: null, events: [], offset: 0, ptr: 0 }; segments = []; nextEp = null; nextState = null; skipDismissed = {}; candidates = null;
+    subs = { index: null, events: [], offset: 0, ptr: 0, userSet: false }; peek = null; segments = []; nextEp = null; nextState = null; skipDismissed = {}; candidates = null;
     audioIndex = null; wantAudio = null;
     if (ctx.stream) { item = { UserData: {} }; return start(0); }   // trailers: a plain file from the Cinema server
     JF.item(ctx.itemId).then(function (it) {
@@ -271,18 +272,52 @@
   }
 
   // ── subtitles ──────────────────────────────────────────────────────────────
+  // ── subtitle previews: language guessed from the text for untagged tracks, sample lines, duplicates ──
+  function untagged(s) { return !s.Language || /^(und|undefined|unknown|mis|zxx)$/i.test(s.Language); }
+  function peekOf(s) { return s && peek && peek.by ? peek.by[s.Index] || null : null; }
+  function langOf(s) { var p = peekOf(s); return untagged(s) && p && p.lang ? p.lang : langNorm(s.Language); }
+  function langLabel(code) { return I18n.has('lang.' + code) ? t('lang.' + code) : code; }
+  function loadPeek() {
+    if (!ctx || ctx.stream || !info || !info.mediaSource) return Promise.resolve(null);
+    var key = ctx.itemId + ':' + info.mediaSource.Id;
+    if (peek && peek.key === key) return peek.promise;
+    var mine = peek = { key: key, by: null, failed: false };
+    mine.promise = U.api('/api/subs/peek/' + ctx.itemId + '?source=' + encodeURIComponent(info.mediaSource.Id)).then(function (r) {
+      var by = {};
+      (r.tracks || []).forEach(function (x) { if (!x.error) by[x.index] = x; });
+      if (peek !== mine) return null;
+      // keep the highlighted row on the same track while labels change and duplicates drop out
+      var was = ui.panel === 'tracks' ? (trackCols()[1].items[ui.row[1]] || {}).index : undefined;
+      mine.by = by;
+      if (ui.panel === 'tracks') {
+        var rows = trackCols()[1].items, at = -1, orig = was != null && by[was] ? by[was].same : null;
+        rows.forEach(function (it, i) { if (it.index === was) at = i; });
+        if (at < 0) rows.forEach(function (it, i) { if (it.index === orig) at = i; });   // it was a hidden copy: go to the original
+        at = Math.max(0, at);
+        ui.row[1] = at; drawPanel();
+      }
+      return by;
+    }).catch(function () { mine.failed = true; if (ui.panel === 'tracks') drawPanel(); return null; });
+    return mine.promise;
+  }
   function textSubs() { return (info ? info.streams : []).filter(function (s) { return s.Type === 'Subtitle'; }); }
   function audioStreams() { return (info ? info.streams : []).filter(function (s) { return s.Type === 'Audio'; }); }
   function isText(s) { return s && !/pgs|dvd|dvb|vobsub/i.test(s.Codec || ''); }
 
-  function chooseInitialSubtitle() {
+  function chooseInitialSubtitle(again) {
     var list = textSubs().filter(isText), pref = prefFor().sub;
     var a = audioStreams().filter(function (s) { return s.Index === audioIndex; })[0];
     var pick = null;
     if (pref === 'off') return setSubtitle(null, true);
     if (pref) pick = bestMatch(list, pref);
     if (!pick && info.defaultSubtitle != null && info.defaultSubtitle >= 0) pick = list.filter(function (s) { return s.Index === info.defaultSubtitle; })[0] || null;
-    if (!pick && !(a && isPt(a.Language))) pick = list.filter(function (s) { return isPt(s.Language) && !s.IsForced; })[0] || null;
+    if (!pick && !(a && isPt(a.Language))) pick = list.filter(function (s) { return isPt(langOf(s)) && !s.IsForced; })[0] || null;
+    if (!pick && !again && list.some(untagged)) {
+      // nothing matched by tag, but some tracks have none: read them, then try again (unless the viewer picked one meanwhile)
+      var key = ctx.itemId;
+      loadPeek().then(function () { if (ctx && ctx.itemId === key && subs.index == null && !subs.userSet) chooseInitialSubtitle(true); });
+    }
+    if (again && !pick) return;
     setSubtitle(pick ? pick.Index : null, true);
   }
 
@@ -290,6 +325,7 @@
     subs.index = index; subs.events = []; subs.ptr = 0; $('plSub').innerHTML = '';
     if (index == null) { if (!quiet) savePref('sub', 'off'); return Promise.resolve(); }
     var s = textSubs().filter(function (x) { return x.Index === index; })[0];
+    if (!quiet) subs.userSet = true;
     if (!quiet && s) savePref('sub', describe(s));
     if (s && !isText(s)) {   // image subtitles: the server burns them into the video
       U.toast(t('pl.imageSubs'), 5000);
@@ -548,8 +584,15 @@
   // ── panels: audio & subtitles, subtitle style, subtitle search ────────────
   function trackCols() {
     var aud = audioStreams().map(function (s) { return { kind: 'audio', index: s.Index, label: s.DisplayTitle || s.Language || t('pl.track', { n: s.Index }), on: s.Index === audioIndex }; });
-    var sub = [{ kind: 'sub', index: null, label: t('pl.off'), on: subs.index == null }].concat(textSubs().map(function (s) {
-      return { kind: 'sub', index: s.Index, label: (s.DisplayTitle || s.Language || t('pl.subtitles')) + (s.IsExternal ? '  ' + t('pl.file') : ''), on: s.Index === subs.index };
+    var sub = [{ kind: 'sub', index: null, label: t('pl.off'), on: subs.index == null }].concat(textSubs().filter(function (s) {
+      var p = peekOf(s);
+      return !(p && p.same != null && s.Index !== subs.index);   // identical copies of another track are hidden
+    }).map(function (s) {
+      var p = peekOf(s), name = s.DisplayTitle || s.Language || t('pl.subtitles');
+      if (untagged(s) && !isText(s)) name = t('pl.imageUnknown') + (s.Title ? '  · ' + s.Title : '');
+      if (untagged(s) && p && p.lang) name = langLabel(p.lang) + (p.sure ? '' : ' ?') + '  · ' + t('pl.detected') + (s.Title ? '  · ' + s.Title : '');
+      if (p && p.hi && !s.IsHearingImpaired) name += '  · CC';
+      return { kind: 'sub', index: s.Index, stream: s, label: name + (s.IsExternal ? '  ' + t('pl.file') : ''), on: s.Index === subs.index };
     }));
     var off = subs.offset / 1000;
     var adj = [{ kind: 'search', label: t('pl.searchSubs') }, { kind: 'sync', label: t('pl.sync') },
@@ -560,14 +603,33 @@
   }
   function openPanel(name) {
     ui.panel = name; ui.zone = 'panel';
-    if (name === 'tracks') { ui.col = 1; ui.row = [0, 0, 0]; }
+    if (name === 'tracks') { ui.col = 1; ui.row = [0, 0, 0]; loadPeek(); }
     drawPanel(); showUi();
   }
+  // The highlighted subtitle track's sample, above the panel, in the viewer's subtitle style.
+  function drawPeek(it) {
+    var el = $('plPeek'); if (!el) return;
+    if (!it || it.kind !== 'sub' || it.index == null || ctx.stream) { el.className = 'pl-peek hidden'; return; }
+    var s = it.stream, p = peekOf(s), head = '', body;
+    if (!isText(s)) body = '<div class="pl-peek-msg">' + t('pl.peekImage') + '</div>';
+    else if (p && p.lines && p.lines.length) {
+      var copies = 0;
+      for (var k in peek.by) if (peek.by[k].same === s.Index) copies++;
+      head = [t('pl.peek'), p.lang ? langLabel(p.lang) : '', t('pl.peekLines', { n: p.count })].filter(Boolean).join('  ·  ') +
+        (copies ? '  ·  ' + t(copies === 1 ? 'pl.peekCopy1' : 'pl.peekCopies', { n: copies }) : '');
+      body = p.lines.map(function (l) { return '<div><span>' + esc(l) + '</span></div>'; }).join('');
+    } else if (peek && (peek.failed || peek.by)) body = '<div class="pl-peek-msg">' + t('pl.peekNone') + '</div>';
+    else body = '<div class="pl-peek-msg"><i class="mini-ring"></i> ' + t('pl.peekLoading') + '</div>';
+    el.className = 'pl-peek';
+    el.innerHTML = (head ? '<div class="pl-peek-t">' + esc(head) + '</div>' : '') + '<div class="pl-peek-lines">' + body + '</div>';
+  }
   function closePanel() {
+    drawPeek(null);
     ui.panel = null; ui.zone = 'buttons'; $('plPanel').classList.add('hidden'); renderSubs(engine ? engine.time() : 0); showUi();
   }
   function drawPanel() {
     var el = $('plPanel'); el.classList.remove('hidden');
+    if (ui.panel !== 'tracks') drawPeek(null);
     if (ui.panel === 'tracks') {
       var cols = trackCols();
       el.className = 'pl-panel tracks';
@@ -577,6 +639,7 @@
             (it.on ? '✓ ' : '') + esc(it.label) + '</div>';
         }).join('') + '</div></div>';
       }).join('');
+      drawPeek(ui.col === 1 ? cols[1].items[ui.row[1]] : null);
       // long lists (many subtitle tracks) scroll so the highlighted row stays visible
       var lists = el.querySelectorAll('.pl-col-list');
       for (var li = 0; li < lists.length; li++) {

@@ -30,7 +30,7 @@ Cinema combines what's trending (Trakt, TMDB, IMDb ratings) with your own librar
   - direct play with automatic server-side transcoding fallback;
   - resume, watched state and "Continue watching" synced with Jellyfin;
   - an "Ends at" clock above the progress bar;
-  - audio and subtitle track selection;
+  - audio and subtitle track selection; highlighting a subtitle shows a few of its lines above the list, tracks without a language tag (*Undefined* in Jellyfin) are named by the language detected in their text, and identical copies of a track are hidden;
   - **subtitle styles**: size, color, position, shadow, *black box* or *black band* (hides subtitles burned into the video);
   - search and download subtitles from Bazarr's providers, re-sync them with the audio (Bazarr/ffsubsync), or nudge the timing ±0.25 s;
   - skip intro / recap, next-episode countdown and seek thumbnails (when Jellyfin has media segments and trickplay).

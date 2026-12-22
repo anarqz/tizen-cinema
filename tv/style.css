@@ -591,3 +591,10 @@ html.playing #backdrop, html.playing body > .scrim, html.playing #rail, html.pla
 .gn-grid .card.land { margin: 0 22px 26px 0; }
 .gn-state { height: 120px; padding-top: 10px; }
 .gn-state .ring { margin: 0; }
+/* subtitle preview while choosing a track (above the tracks panel) */
+.pl-peek { position: absolute; left: 90px; right: 90px; bottom: 690px; z-index: 7; text-align: center; pointer-events: none; }
+.pl-peek-t { display: inline-block; font-size: 20px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; color: rgba(255,255,255,.85);
+  background: rgba(8,8,12,.75); padding: 6px 16px; border-radius: 6px; margin-bottom: 12px; }
+.pl-peek-lines > div { margin-top: 6px; }
+.pl-peek-lines span { font-size: 34px; font-weight: 600; line-height: 1.32; color: #fff; background: rgba(0,0,0,.72); padding: 2px 14px; border-radius: 4px; }
+.pl-peek-msg { display: inline-block; font-size: 26px; color: rgba(255,255,255,.85); background: rgba(8,8,12,.75); padding: 10px 20px; border-radius: 8px; }
