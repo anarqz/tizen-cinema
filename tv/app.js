@@ -7,7 +7,6 @@
   var K = U.K, $ = U.$, esc = U.esc, api = U.api, toast = U.toast, bytes = U.bytes, eta = U.eta, fmtDate = U.fmtDate;
   var publicCfg = null;
 
-  var STATUS_DOT = { library: '✓', downloading: '↓', wanted: '•' };
 
   var backdropUrl = '';
   function setBackdrop(url) {
@@ -27,7 +26,31 @@
     if (r && r.tmdb && !r.imdb) h += '<span class="pill tmdb">★ ' + esc(I18n.num(r.tmdb, 1)) + '</span>';
     return h;
   }
-  function statusPill(st) { return st && st !== 'missing' && STATUS_DOT[st] ? '<span class="pill ' + st + '">' + t('status.' + st) + '</span>' : ''; }
+  // Small line icons (24×24, drawn with the text color) used instead of text badges.
+  var ICONS = {
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    down: '<path d="M12 4v11M7 10.5l5 5 5-5M6 19.5h12"/>',
+    alert: '<path d="M12 6.5v7M12 17.5v.5"/>',
+    cal: '<rect x="4" y="5.5" width="16" height="14" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>',
+    off: '<circle cx="12" cy="12" r="7.5"/><path d="M6.8 6.8l10.4 10.4"/>',
+    people: '<circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c0-3.4 2.7-5.5 6-5.5s6 2.1 6 5.5"/><path d="M15.5 5.3a3.2 3.2 0 0 1 0 6.4M17.5 14.3c2 .6 3.5 2.4 3.5 5.2"/>',
+    clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
+    play: '<path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/>'
+  };
+  function icon(name) { return '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>'; }
+  var STATUS_ICON = { library: 'check', downloading: 'down', wanted: 'clock' };
+  // Library status next to a title (banner, title page): the same round icon the cards use; the text is in its tooltip.
+  function statusPill(st) { return st && st !== 'missing' && STATUS_ICON[st] ? '<span class="sdot ' + st + '" title="' + esc(t('status.' + st)) + '">' + icon(STATUS_ICON[st]) + '</span>' : ''; }
+  // Episode file status as a round icon; downloads show a ring that fills up, with the percentage inside.
+  var EP_ICON = { downloaded: 'check', missing: 'down', blocked: 'alert', unaired: 'cal', unmonitored: 'off' };
+  function epIcon(e) {
+    if (e.status === 'downloading') {
+      var p = Math.max(0, Math.min(100, e.progress || 0)), len = 2 * Math.PI * 15;
+      return '<span class="ei prog"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15" class="bg"/><circle cx="18" cy="18" r="15" class="fg" stroke-dasharray="' + len.toFixed(1) +
+        '" stroke-dashoffset="' + (len * (1 - p / 100)).toFixed(1) + '" transform="rotate(-90 18 18)"/></svg><b>' + p + '</b></span>';
+    }
+    return EP_ICON[e.status] ? '<span class="ei ' + e.status + '">' + icon(EP_ICON[e.status]) + '</span>' : '';
+  }
   function certBox(c) { return c ? '<span class="cert">' + esc(c) + '</span>' : ''; }
   function rowTitle(r) { return r.titleKey ? t(r.titleKey) : r.title + (r.of ? ' · ' + t(r.of === 'show' ? 'nav.shows' : 'nav.movies') : ''); }
   function titleArt(it) { return it.logo ? '<img class="logo" src="' + esc(it.logo) + '">' : '<h1 class="logo-text">' + esc(it.title) + '</h1>'; }
@@ -357,8 +380,8 @@
     return '↓ ' + bits.join(' · ');
   }
   function landCard(c) {
-    var st = STATUS_DOT[c.status] ? '<div class="dot ' + c.status + '">' + STATUS_DOT[c.status] + '</div>' : '';
-    var b = cardBadge(c), badge = b ? '<div class="badge">' + esc(b) + '</div>' : '';
+    var st = STATUS_ICON[c.status] ? '<div class="dot ' + c.status + '">' + icon(STATUS_ICON[c.status]) + '</div>' : '';
+    var b = cardBadge(c), badge = c.watchers ? '<div class="badge ib">' + icon('people') + esc(I18n.compact(c.watchers)) + '</div>' : b ? '<div class="badge">' + esc(b) + '</div>' : '';
     var art = c.logo ? '<img class="mini-logo" src="' + esc(c.logo) + '">' : '<div class="mini-title">' + esc(c.title) + '</div>';
     var resume = c.progress != null && c.jellyfinId ? '<div class="ep-sub">' + esc(c.subtitle || '') + '</div><div class="progress"><i data-w="' + c.progress + '%"></i></div>' : '';
     var dl = c.type === 'movie' && c.status === 'downloading' && c.dl && !resume;
@@ -366,7 +389,7 @@
       '<div class="shade"></div>' + art + st + badge + resume + (dl ? dlOverlay(c.dl) : '') + '</div>';
   }
   function topCard(c, i) {
-    var st = STATUS_DOT[c.status] ? '<div class="dot ' + c.status + '">' + STATUS_DOT[c.status] + '</div>' : '';
+    var st = STATUS_ICON[c.status] ? '<div class="dot ' + c.status + '">' + icon(STATUS_ICON[c.status]) + '</div>' : '';
     var dl = c.type === 'movie' && c.status === 'downloading' && c.dl;
     return '<div class="top"><div class="num">' + (i + 1) + '</div><div class="card' + (dl ? ' dl" data-dl="movie:' + c.tmdb : '') + '" data-bg="' + esc(c.poster || '') + '">' +
       st + (dl ? dlOverlay(c.dl) : '') + '</div></div>';
@@ -531,7 +554,7 @@
       var it = this.item(); if (!it) return;
       setBackdrop(it.backdrop);
       var meta = [ratingPills(it.ratings || { tmdb: it.rating }), '<span>' + esc(it.year || '') + '</span>', '<span>' + typeLabel(it.type) + '</span>', statusPill(it.status)].join('');
-      $('billboard').innerHTML = (it.jellyfinId ? '<div class="chip-new">' + t('badge.continue') + (it.subtitle ? ' · ' + esc(it.subtitle) : '') + '</div>' : '') +
+      $('billboard').innerHTML = (it.jellyfinId ? '<div class="chip-new"><span class="sdot play" title="' + esc(t('badge.continue')) + '">' + icon('play') + '</span>' + esc(it.subtitle || '') + '</div>' : '') +
         titleArt(it) + '<div class="meta">' + meta + '</div><div class="overview">' + esc(it.overview || '') + '</div>';
     },
     key: function (k) {
@@ -1877,12 +1900,11 @@
         var seen = this.seen;
         var list = eps.map(function (e) {
           var w = seen[e.number], mark = w && w.pos ? '<div class="ep-prog"><i style="width:' + Math.max(3, w.pct) + '%"></i></div>' : '';
-          var seenPill = w && w.played && !w.pos ? '<span class="pill seen">✓ ' + t('ep.seen') + '</span>' : '';
-          var extra = e.status === 'downloading' && e.progress != null ? ' ' + e.progress + '%' : (e.status === 'unaired' ? ' ' + fmtDate(e.airDate) : '');
-          var subsWarn = e.missingSubtitles && e.missingSubtitles.length ? '<span class="pill wanted">' + t('season.noSubs') + '</span>' : '';
-          return '<div class="li ep' + (w && w.played && !w.pos ? ' watched' : '') + '"><div class="thumb" data-bg="' + esc(e.still || '') + '">' + mark + '</div><div class="grow"><div class="t">' + e.number + '. ' + esc(e.title) + '</div>' +
+          var seenMark = w && w.played && !w.pos ? '<i class="seen-mark">' + icon('check') + '</i>' : '';
+          var subsWarn = e.missingSubtitles && e.missingSubtitles.length ? '<span class="ei nosubs">CC</span>' : '';
+          return '<div class="li ep' + (w && w.played && !w.pos ? ' watched' : '') + '"><div class="thumb" data-bg="' + esc(e.still || '') + '">' + mark + seenMark + '</div><div class="grow"><div class="t">' + e.number + '. ' + esc(e.title) + '</div>' +
             '<div class="s">' + (e.runtime ? t('common.min', { n: e.runtime }) + ' · ' : '') + esc(fmtDate(e.airDate)) + '</div></div>' +
-            seenPill + subsWarn + '<span class="pill ' + EP_CLS[e.status] + '">' + t('ep.' + e.status) + extra + '</span></div>';
+            '<div class="eis">' + subsWarn + epIcon(e) + '</div></div>';
         }).join('');
         var head = this.head().map(function (b, i) { return '<div class="btn small" data-h="' + i + '">' + esc(b.label) + '</div>'; }).join('');
         $('seasonBody').innerHTML = '<div class="ep-head">' + titleArt(d) + '<span class="summary">' + t('season.summary', { n: n, have: have, total: eps.length }) + '</span>' + head + '</div>' +

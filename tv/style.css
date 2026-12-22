@@ -84,9 +84,9 @@ html, body {
 .card .mini-logo { position: absolute; left: 16px; bottom: 16px; max-width: 220px; max-height: 64px; }
 .card .mini-title { position: absolute; left: 16px; right: 16px; bottom: 14px; font-size: 24px; font-weight: 800; white-space: normal; line-height: 1.1; }
 .card .dot {
-  position: absolute; top: 10px; right: 10px; width: 32px; height: 32px; border-radius: 16px;
-  font-size: 19px; line-height: 32px; text-align: center; font-weight: 800; box-shadow: 0 2px 8px rgba(0,0,0,.5);
+  position: absolute; top: 10px; right: 10px; width: 32px; height: 32px; border-radius: 16px; box-shadow: 0 2px 8px rgba(0,0,0,.5);
 }
+.card .dot .ic { width: 20px; height: 20px; margin: 6px; }
 .dot.library { background: #2fbf71; color: #04140b; }
 .dot.downloading { background: #3d8bfd; color: #fff; }
 .dot.wanted { background: #f0a020; color: #1b1000; }
@@ -598,3 +598,40 @@ html.playing #backdrop, html.playing body > .scrim, html.playing #rail, html.pla
 .pl-peek-lines > div { margin-top: 6px; }
 .pl-peek-lines span { font-size: 34px; font-weight: 600; line-height: 1.32; color: #fff; background: rgba(0,0,0,.72); padding: 2px 14px; border-radius: 4px; }
 .pl-peek-msg { display: inline-block; font-size: 26px; color: rgba(255,255,255,.85); background: rgba(8,8,12,.75); padding: 10px 20px; border-radius: 8px; }
+
+/* status icons (instead of text badges) */
+.ic { display: block; width: 100%; height: 100%; }
+.dot.wanted, .sdot.wanted { background: #f0a020; color: #1b1000; }
+.sdot { display: inline-block; width: 34px; height: 34px; border-radius: 17px; margin-right: 12px; vertical-align: middle; }
+.sdot .ic { width: 22px; height: 22px; margin: 6px; }
+.sdot.library { background: #2fbf71; color: #04140b; }
+.sdot.downloading { background: #3d8bfd; color: #fff; }
+.sdot.play { background: var(--accent); color: #fff; width: 30px; height: 30px; margin-right: 10px; }
+.sdot.play .ic { width: 16px; height: 16px; margin: 7px 6px 7px 8px; }
+.chip-new { display: flex; align-items: center; }
+.card .badge.ib { display: flex; align-items: center; }
+.card .badge.ib .ic { width: 20px; height: 20px; margin-right: 6px; }
+.eis { display: flex; align-items: center; flex: none; margin-left: 12px; }
+.ei { position: relative; display: block; width: 38px; height: 38px; border-radius: 19px; margin-left: 10px; flex: none; }
+.ei .ic { width: 24px; height: 24px; margin: 7px; }
+.ei.downloaded { background: #2fbf71; color: #04140b; }
+.ei.missing { background: #f0a020; color: #1b1000; }
+.ei.blocked { background: #ff5b4a; color: #fff; }
+.ei.blocked .ic { stroke-width: 3.2; }
+.ei.unaired, .ei.unmonitored { background: rgba(255,255,255,.16); color: #fff; }
+.li.focus .ei.unaired, .li.focus .ei.unmonitored { background: rgba(0,0,0,.1); color: #0b0b0f; }
+.ei.prog { width: 42px; height: 42px; border-radius: 0; }
+.ei.prog svg { position: absolute; left: 0; top: 0; width: 42px; height: 42px; }
+.ei.prog circle { fill: none; stroke-width: 4; }
+.ei.prog .bg { stroke: rgba(255,255,255,.22); }
+.ei.prog .fg { stroke: #3d8bfd; stroke-linecap: round; }
+.ei.prog b { position: absolute; left: 0; right: 0; top: 0; line-height: 42px; text-align: center; font-size: 14px; font-weight: 800; }
+.li.focus .ei.prog .bg { stroke: rgba(0,0,0,.12); }
+.ei.nosubs { width: 44px; height: 30px; border-radius: 6px; border: 2.5px solid #f0a020; color: #f0a020; font-size: 15px; font-weight: 900; line-height: 26px; text-align: center; overflow: hidden; box-sizing: border-box; }
+.ei.nosubs:after { content: ''; position: absolute; left: -4px; right: -4px; top: 50%; height: 2.5px; margin-top: -1px; background: #f0a020; transform: rotate(-32deg); }
+.li.focus .ei.nosubs { border-color: #c77700; color: #c77700; }
+.li.focus .ei.nosubs:after { background: #c77700; }
+.seen-mark { position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; border-radius: 14px; background: rgba(255,255,255,.92); color: #0b0b0f; box-shadow: 0 2px 6px rgba(0,0,0,.5); }
+.seen-mark .ic { width: 18px; height: 18px; margin: 5px; stroke-width: 3; }
+.li.ep.watched .thumb { opacity: 1; }
+.li.ep.watched .thumb:before { content: ''; position: absolute; left: 0; top: 0; right: 0; bottom: 0; background: rgba(11,11,15,.4); }
