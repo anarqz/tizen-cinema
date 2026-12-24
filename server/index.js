@@ -165,7 +165,8 @@ function statusOf(lib, type, ids) {
   const m = ids.tmdb && lib.byTmdbMovie.get(ids.tmdb);
   if (!m) return { status: 'missing' };
   if (lib.dlMovies.has(m.id)) return { status: 'downloading', arrId: m.id, dl: lib.dlMovies.get(m.id) };
-  return { status: m.hasFile ? 'library' : 'wanted', arrId: m.id };
+  // Deleted from disk and unmonitored: Radarr no longer wants it, so it can be requested again.
+  return { status: m.hasFile ? 'library' : m.monitored ? 'wanted' : 'missing', arrId: m.id };
 }
 
 // Everything downloading right now, keyed the way the TV tags its cards.
@@ -571,7 +572,14 @@ async function add({ type, tmdb: tmdbId }) {
   }
   const [found] = await arr('radarr', `/api/v3/movie/lookup?term=tmdb:${tmdbId}`);
   if (!found) throw new HttpError(404, 'Radarr could not find this movie');
-  if (found.id) return { ok: true, already: true, arrId: found.id };
+  if (found.id) {
+    const cur = await arr('radarr', `/api/v3/movie/${found.id}`);
+    if (cur.hasFile || cur.monitored) return { ok: true, already: true, arrId: found.id };
+    // Its file was deleted and it was unmonitored: requesting it again monitors and searches it.
+    await arr('radarr', '/api/v3/movie/editor', { method: 'PUT', body: JSON.stringify({ movieIds: [found.id], monitored: true }) });
+    await arr('radarr', '/api/v3/command', { method: 'POST', body: JSON.stringify({ name: 'MoviesSearch', movieIds: [found.id] }) });
+    log('re-requested movie', cur.title); return { ok: true, arrId: found.id };
+  }
   const [root] = await arr('radarr', '/api/v3/rootfolder');
   const m = await arr('radarr', '/api/v3/movie', { method: 'POST', body: JSON.stringify({ ...found, qualityProfileId: await pickProfile('radarr'),
     rootFolderPath: root.path, monitored: true, minimumAvailability: 'released', addOptions: { searchForMovie: true } }) });
